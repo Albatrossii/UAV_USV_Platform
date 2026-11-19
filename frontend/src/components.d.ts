@@ -32,6 +32,7 @@ declare module 'vue' {
     ElTable: typeof import('element-plus/es')['ElTable']
     ElTableColumn: typeof import('element-plus/es')['ElTableColumn']
     ElTag: typeof import('element-plus/es')['ElTag']
+    EnemyIntentPanel: typeof import('./components/monitoring/EnemyIntentPanel.vue')['default']
     ExperimentArchive: typeof import('./components/voice/ExperimentArchive.vue')['default']
     HelloWorld: typeof import('./components/HelloWorld.vue')['default']
     LocalAsrInput: typeof import('./components/voice/LocalAsrInput.vue')['default']

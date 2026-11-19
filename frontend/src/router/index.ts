@@ -2,6 +2,7 @@ import { createRouter, createWebHistory } from 'vue-router'
 
 import { useAuthStore } from '@/stores/auth'
 import LoginView from '@/views/LoginView.vue'
+const GroundStationView = () => import('@/views/GroundStationView.vue')
 const DeviceManagementView = () => import('@/views/DeviceManagementView.vue')
 const MissionWorkspaceView = () => import('@/views/MissionWorkspaceView.vue')
 const OverviewWorkspaceView = () => import('@/views/OverviewWorkspaceView.vue')
@@ -16,6 +17,7 @@ const router = createRouter({
       redirect: to => ({ name: 'dashboard', query: { ...to.query, workspace: 'simulation' } }),
     },
     { path: '/', name: 'dashboard', component: OverviewWorkspaceView, meta: { requiresAuth: true } },
+    { path: '/ground-station', name: 'ground-station', component: GroundStationView, meta: { requiresAuth: true } },
     { path: '/devices', name: 'devices', component: DeviceManagementView, meta: { requiresAuth: true } },
     { path: '/situation', name: 'situation', component: MissionWorkspaceView, meta: { requiresAuth: true } },
     { path: '/missions', redirect: '/situation' },

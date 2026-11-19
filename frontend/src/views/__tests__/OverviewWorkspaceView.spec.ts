@@ -263,7 +263,7 @@ describe('OverviewWorkspaceView shared outer shell', () => {
     expect(layout.classes()).not.toContain('sidebar-collapsed')
     expect(localStorage.getItem(SIDEBAR_STORAGE_KEY)).toBe('false')
     expect(wrapper.findAll('.console-nav-label').map(label => label.text())).toEqual([
-      '系统总览', '协同态势', '光电视觉', '雷达态势', '设备管理',
+      '系统总览', '协同态势', '地面站', '光电视觉', '雷达态势', '设备管理',
     ])
     expect(lifecycle.overviewMounted).toBe(1)
     expect(lifecycle.simulationMounted).toBe(1)

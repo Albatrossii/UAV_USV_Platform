@@ -52,9 +52,9 @@ class CommandEscortAdapter(AlgorithmAdapter):
         self.flight_preparation = self.config.get("algorithmCommandProfile") == "escort-20261027"
         self.preset_profile = "escort-20261027" if self.flight_preparation else PROFILE
         self.version = self.preset_profile
-        simulator = _FlightSceneEscortSimulator if self.flight_preparation else _SceneEscortSimulator
-        self.sim = simulator(seed=int(self.config.get("seed", 42)), target_count=count)
+        self.sim = self.create_simulator(count)
         self.sim.reset()
+        self.configure_simulator()
         self.native_origin = self.sim.own_position.copy()
         self.scene_origin = np.zeros(3)
         origin = self.config.get("fleetOrigin", {})
@@ -113,6 +113,13 @@ class CommandEscortAdapter(AlgorithmAdapter):
         self._safety_applied = False
         self._safety_adjusted = 0
         self._clearance_satisfied = self._has_clearance(self._scene_bodies())
+
+    def create_simulator(self, count):
+        simulator = _FlightSceneEscortSimulator if self.flight_preparation else _SceneEscortSimulator
+        return simulator(seed=int(self.config.get("seed", 42)), target_count=count)
+
+    def configure_simulator(self):
+        """Initialize an optional replay before scene geometry is derived."""
 
     def _place_shore_encounter(self):
         """Keep every hostile seaward of the convoy, never behind the base.

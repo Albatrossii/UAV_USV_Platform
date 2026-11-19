@@ -12,6 +12,8 @@
 ## 项目文档
 
 - [总体架构说明](docs/architecture.md)
+- [GBCSSFLA 与双敌艇轨迹意图识别接入](docs/enemy-intent-integration.md)（算法仿真内启用）
+- [HyperQGC 地面站接入与硬件联调](docs/ground-station-integration.md)（页面入口 `/ground-station`）
 - [前后端模块规划](docs/frontend-backend-roadmap.md)
 - [任务管理模块设计](docs/mission-management-design.md)
 - [阿里云语音控制快速启动](docs/voice-control-p1/ALIYUN-QUICKSTART.md)

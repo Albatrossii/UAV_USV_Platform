@@ -19,6 +19,9 @@ __pycache__/
 
 .local-tools/
 .venv-p0/
+algorithm-service/.venv/
 
 # Per-machine Aliyun demo credentials and database settings.
 config/aliyun-demo.local.psd1
+vehicle-gateway/.venv/
+vehicle-gateway/config.local.json

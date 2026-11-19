@@ -394,6 +394,10 @@ def build_adapter(algorithm: str, run_id: int, config: dict):
     # continuous while avoiding a 1-3 minute pre-mission assembly transit.
     planner_config = dict(config)
     base_algorithm = algorithm.removesuffix("_SINGLE_DEVICE")
+    intent_config = config.get("enemyIntent", {})
+    if isinstance(intent_config, dict) and intent_config.get("enabled") is True:
+        if base_algorithm != "ESCORT_GUARD" or config.get("algorithmCommandProfile") != "escort-20261027":
+            raise ValueError("敌艇意图识别仅支持当前 ESCORT_GUARD 护航指令配置")
     if config.get("startFromShore") is True:
         target_poses = [
             pose for pose in config.get("initialPoses", [])
@@ -457,7 +461,16 @@ def build_adapter(algorithm: str, run_id: int, config: dict):
     if config.get("algorithmCommandProfile") in {"escort-20261020", "escort-20261027"}:
         if base_algorithm != "ESCORT_GUARD":
             raise ValueError("Command profile requires ESCORT_GUARD")
-        adapter = CommandEscortAdapter(run_id, planner_config)
+        if isinstance(intent_config, dict) and intent_config.get("enabled") is True:
+            try:
+                from app.adapters.intent_escort import IntentEscortAdapter
+            except ModuleNotFoundError as error:
+                if error.name not in {"torch", "pandas"}:
+                    raise
+                raise ValueError("敌艇意图识别需要当前算法 Python 安装 requirements-intent.txt 中的依赖") from error
+            adapter = IntentEscortAdapter(run_id, planner_config)
+        else:
+            adapter = CommandEscortAdapter(run_id, planner_config)
     elif base_algorithm == "GB_SFLA_CS":
         adapter = (AdaptiveCaptureAdapter(run_id, planner_config)
                    if int(config.get("targetCount", 1)) > 1 else CaptureAdapter(run_id, planner_config))

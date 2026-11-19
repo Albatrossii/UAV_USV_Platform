@@ -21,6 +21,7 @@ import TaskConsoleShell from '@/components/workspace/TaskConsoleShell.vue'
 import NodeCommunicationPanel from '@/components/monitoring/NodeCommunicationPanel.vue'
 import CompactNodeViewBar from '@/components/monitoring/CompactNodeViewBar.vue'
 import CommandGroupSummary from '@/components/monitoring/CommandGroupSummary.vue'
+import EnemyIntentPanel, { type EnemyIntentConfig } from '@/components/monitoring/EnemyIntentPanel.vue'
 import { nodeMonitoringKey, useNodeMonitoring } from '@/composables/useNodeMonitoring'
 import { buildNodeCommunicationRows } from '@/utils/nodeCommunication'
 import { ApiClientError } from '@/api/http'
@@ -219,6 +220,15 @@ const sceneLocked = computed(() => (
   || state.mission === 'PAUSED'
 ))
 const commandTargetCount = ref(restoredRuntime?.currentAlgorithmFrame?.metrics?.threatCount === 1 ? 1 : 2)
+const restoredEnemyIntent = restoredRuntime?.currentAlgorithmFrame?.metrics?.enemyIntent as Record<string, unknown> | undefined
+const enemyIntentConfig = ref<EnemyIntentConfig>({
+  enabled: restoredEnemyIntent?.enabled === true,
+  mode: restoredEnemyIntent?.mode === 'automatic' ? 'automatic' : 'manual',
+  scenario: String(restoredEnemyIntent?.scenario ?? 'random'),
+})
+watch(() => enemyIntentConfig.value.enabled, enabled => {
+  if (enabled) commandTargetCount.value = 2
+})
 const scenarioPlan = computed(() => {
   const plan = deriveAdaptiveScenarioPlan(state.uavCount, state.usvCount)
   return isEscortAlgorithm.value
@@ -1051,6 +1061,7 @@ async function generateScenario() {
   // Every newly generated escort run uses the latest six-craft command profile,
   // including when restoring settings from an older session.
   if (isEscortAlgorithm.value) state.uavCount = state.usvCount = 3
+  if (isEscortAlgorithm.value && enemyIntentConfig.value.enabled) commandTargetCount.value = 2
   if (state.uavCount > 3 || state.usvCount > 3) {
     missionActionMessage.value = '原场景提供 3 个停机坪和 3 个岸边泊位；岸边出发模式下，无人机和无人艇数量各不得超过 3 台。'
     return
@@ -1172,6 +1183,8 @@ function buildAlgorithmPrepareConfig(initialPoses: ScenarioInitialPose[]) {
     worldHeight: scenarioPlan.value.worldHeight,
     adaptiveMultiTarget: isEscortAlgorithm.value,
     algorithmCommandProfile: isEscortAlgorithm.value ? 'escort-20261027' : undefined,
+    enemyIntent: isEscortAlgorithm.value && enemyIntentConfig.value.enabled
+      ? { ...enemyIntentConfig.value } : undefined,
     singleDeviceControlEnabled: isSingleDeviceAlgorithm.value,
     startFromShore: true,
     escortStartAtBerth: isEscortAlgorithm.value,
@@ -1903,6 +1916,8 @@ watch((): WorkspaceHeaderState => ({
             <p v-if="flightCommandMessage" role="status">{{ flightCommandMessage }}</p>
           </div>
 
+            <EnemyIntentPanel v-if="isEscortAlgorithm" v-model="enemyIntentConfig"
+              :metrics="missionMetrics" :locked="sceneLocked || scenarioLoading" />
             <details class="vf-voice-config vf-scenario-config task-console-section">
               <summary>
                 <span class="task-console-section-title"><AudioLines :size="16" />语音控制</span>
@@ -1936,7 +1951,7 @@ watch((): WorkspaceHeaderState => ({
                 </label>
                 <p class="vf-description">{{ algorithmDescription }}</p>
                 <label v-if="isEscortAlgorithm">敌船数量
-                  <select v-model.number="commandTargetCount" :disabled="sceneLocked"><option :value="1">1 艘</option><option :value="2">2 艘</option></select>
+                  <select v-model.number="commandTargetCount" :disabled="sceneLocked || enemyIntentConfig.enabled"><option :value="1">1 艘</option><option :value="2">2 艘</option></select>
                 </label>
                 <div class="vf-plan-summary">
                   <strong v-if="isEscortAlgorithm">{{ scenarioPlan.protectedCount }} 护航目标 · {{ scenarioPlan.threatCount }} 敌船</strong>

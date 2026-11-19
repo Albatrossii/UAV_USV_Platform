@@ -6,6 +6,7 @@
     "stop": "powershell -NoProfile -ExecutionPolicy Bypass -File scripts/stop-dev.ps1",
     "dev:backend": "backend\\mvnw.cmd -f backend\\pom.xml spring-boot:run",
     "dev:frontend": "npm --prefix frontend run dev",
+    "dev:groundstation": "powershell -NoProfile -ExecutionPolicy Bypass -File scripts/start-ground-station.ps1",
     "build": "node scripts/build.mjs"
   },
   "engines": {
