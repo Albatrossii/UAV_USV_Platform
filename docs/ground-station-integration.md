@@ -8,7 +8,7 @@
 | --- | --- | --- |
 | 任务规划 | 地图点选起飞点、航点、兴趣点，绘制多边形围栏，添加集结点，生成矩形往返航线。起飞点和航点支持高度及水平航段距离 | 草稿按登录账号保存在当前浏览器 |
 | 航线预览 | 点位间预计距离、按设定巡航速度估算时间、相对高度预览、返回航线起点 | 计算用于本地规划，实际地形与飞行耗时需要现场确认 |
-| 航点演练 | 校验起飞点、航点、高度、距离和速度，上传到本机演练后模拟起飞。可按顺序飞完全程或在选中的航点结束 | 每次修改任务后重新上传至演练环境 |
+| 航点演练 | 校验任务后上传至本机演练，确认后模拟起飞。地面站和系统总览共用任务编号、执行进度和结果 | 同一标签页及登录账号内共享状态，刷新可恢复 |
 | 任务文件 | 导入和导出平台 `.ground-plan.json`，导入和导出兼容子集的 QGroundControl `.plan` | 兼容直线航点、起飞、兴趣点、单个包含型多边形围栏及集结点，遇到不兼容的数据会提示 |
 | 飞控任务回读 | 按类型读取设备已保存的航线、围栏和集结点。地图预览可定位点，并可导出 MAVLink 原始项 | 管理员、已启用的适配器和经配置验证的 MAVLink 2 设备端点 |
 | 飞行监控 | 展示平台设备、定位、轨迹和运行时控制记录。已配置的视频源可查看画面 | 平台监测与实时链路可用；所选设备视频与飞控回读需要适配器映射 |
@@ -20,9 +20,16 @@
 
 完整保存本地草稿请用平台 JSON。导出 QGC `.plan` 时，已导入的任务按源文件保留固件、载具、起飞位置和指令参数。新建任务需确认固件、载具类型和起飞位置（含海拔）。「规划返回航线起点」与飞控返航语义不同，启用时请保留平台 JSON。实际 HyperQGC 文件兼容性须使用厂商版本离线验证。[QGroundControl Plan 格式](https://docs.qgroundcontrol.com/Stable_V4.3/en/qgc-dev-guide/file_formats/plan.html)
 
+### 航点演练验收
+
+1. 在地面站设置起飞点、起飞高度和首段水平距离，再设置至少一个航点。起飞点缺失、相邻航点重合或参数不合法时，上传入口会提示原因。
+2. 点击「上传到演练」并核对接收状态与演练编号。重复上传同一份已接收的草稿会沿用编号。可模拟飞完全程，也可在选中的航点结束。
+3. 在演练途中切换至系统总览或刷新当前标签页，核对编号、当前阶段和已到达航点数。返回地面站后可中止，页面会保留最后的位置、距离、进度和结果。
+4. 修改草稿后，已确认的任务版本仍保留，本次执行继续采用原版本。新任务需要重新上传。演练状态按当前账号保存在本标签页，草稿继续按账号保存在浏览器。
+
 ### 飞控回读联调
 
-1. 在适配器与平台后端的启动环境同时设置 `GROUND_STATION_MISSION_READ_ENABLED=true`，在 `vehicle-gateway/config.local.json` 只对已核实的设备设置 `missionReadEnabled: true`。
+1. 保持 `GROUND_STATION_CONTROL_ENABLED=false` 和设备的空指令白名单。在适配器与平台后端的启动环境同时设置 `GROUND_STATION_MISSION_READ_ENABLED=true`，在 `vehicle-gateway/config.local.json` 只对已核实的设备设置 `missionReadEnabled: true`。
 2. 与硬件组核对设备的 `systemId`、`componentId` 和对端 **实际发送 MAVLink 2 心跳与计划回复**的 IPv4 地址和 UDP 端口。一台设备通过 HyperQGC 转发时，先确认应用能双向转发该设备的计划协议消息。
 3. 使用管理员账号在飞行监控中选中设备，再选航线、围栏或集结点并点击「读取飞控」。回读预览与当前草稿分开。协议请求只读取设备已有内容，具备独立的超时、来源校验和条目上限。
 
@@ -103,8 +110,8 @@ vehicle-gateway/.venv/Scripts/python.exe vehicle-gateway/gateway.py --config veh
 | 协议 | UDP |
 | 目标地址 | 127.0.0.1 |
 | 目标端口（适配器接收） | 14555 |
-| 双向通信 | 只读验收阶段可关闭；控制联调时才开启 |
-| 本地监听端口（HyperQGC 接收命令） | 14551 |
+| 双向通信 | 仅监测遥测时可关闭。飞控任务回读需要请求和回复能双向转发 |
+| 本地监听端口（转发端接收回读请求） | 14551 |
 
 多设备必须为每个源车辆配置确定的反向路由。本例为第二台设备保留 14556；这不是已验证的硬件配置。
 若不同设备共享一个反向监听端口，必须先证明 HyperQGC 根据 MAVLink target_system 正确路由，不能假定它会这样做。
@@ -148,16 +155,15 @@ ArduCopter 起飞还要求心跳处于 GUIDED（custom_mode=4）且已解锁；L
 ## 验证与联调顺序
 
 ```powershell
-vehicle-gateway/.venv/Scripts/python.exe -m unittest discover -s vehicle-gateway -p test_gateway.py -v
+vehicle-gateway/.venv/Scripts/python.exe -m unittest discover -s vehicle-gateway -p test_mission_read.py -v
 backend/mvnw.cmd -f backend/pom.xml '-Dtest=GroundStationServiceTests,GroundStationSecurityTests' test
 npm --prefix frontend test
 npm --prefix frontend run build
 ```
 
-1. 无硬件时检查适配器连接、未知设备丢弃、错误CRC丢弃、断连与重连。
-2. 单设备只读：核对 sysid/componentId、经纬度、相对高度、电量、数据过期状态。
-3. 单设备台架/SITL：只开放一条现场认可的命令，核对目标、ACK、实际状态与审计记录。
-4. 再验证多设备隔离、HyperQGC 双向转发、多个平台会话抢占、断网及未知结果处理。
-5. 最后接入真实视频与具体设备的专有命令。
+1. 逐台核对平台设备编号、在线状态和新鲜遥测，确认地面站与系统总览选中同一台设备。记录设备连接、坐标和电量的验收结果。
+2. 针对已知的飞控航线、围栏和集结点核对回读条目数、经纬度和导出数据。切换设备后确认回读结果只关联当前设备。
+3. 在回读等待期间切换设备或断开连接，核对先前的预览是否清除、迟到响应是否忽略，以及恢复连接后能否重新读取。
+4. 对配置了视频源的设备，核对画面归属、断开提示和恢复效果。
 
 本地测试使用合成 MAVLink 帧与回环 UDP，不能替代 HyperQGC 实际收发或真机验收。

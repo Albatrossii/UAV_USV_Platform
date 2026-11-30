@@ -39,6 +39,7 @@ import { useRealMissionRuntimeStore } from '@/stores/realMissionRuntime'
 import { useTrajectoryStore } from '@/stores/trajectory'
 import { useUnityBridgeStore } from '@/stores/unityBridge'
 import { useUnityViewportStore } from '@/stores/unityViewport'
+import { useWaypointRehearsalStore } from '@/stores/waypointRehearsal'
 import {
   buildSystemOverviewUnityPoses,
   isPoseBatchLive,
@@ -124,6 +125,29 @@ const selectedDeviceCode = computed({
   set: waypointStore.setSelectedDeviceCode,
 })
 const firstPlannedWaypoint = computed(() => waypointStore.waypoints[0])
+const rehearsalStore = useWaypointRehearsalStore()
+const waypointRehearsalSummary = computed(() => {
+  const session = rehearsalStore.session
+  if (!session) return null
+
+  const progress = rehearsalStore.progress
+  let label = {
+    UPLOADED: '已上传待起飞',
+    RUNNING: '演练进行中',
+    COMPLETED: '演练完成',
+    ABORTED: '演练已中止',
+  }[session.phase]
+  if (session.phase === 'RUNNING') {
+    if (progress?.phase === 'ASCENT') label = '模拟起飞中'
+    else if (progress?.phase === 'RETURN') label = '模拟返回起点'
+    else if (progress?.activeWaypoint != null) label = `飞向航点 ${progress.activeWaypoint}`
+  }
+
+  const parts = ['航点演练（仿真）', label]
+  if (progress) parts.push(`已到达 ${progress.reachedWaypoints}/${progress.totalWaypoints}`)
+  if (rehearsalStore.draftOutdated) parts.push('草稿已修改')
+  return parts.join(' · ')
+})
 const selectedCameraMode = ref('overview')
 const unityConnection = ref('等待 WebGL 构建')
 const lastUnityEvent = ref('暂无 Unity 回传事件')
@@ -1896,10 +1920,16 @@ watch((): WorkspaceHeaderState => ({
         <header class="overview-section-title">
           <h3>设备控制</h3>
           <div class="overview-waypoint-summary">
-            <span v-if="firstPlannedWaypoint">
+            <span v-if="waypointRehearsalSummary" class="overview-rehearsal-status" role="status" :title="waypointRehearsalSummary">
+              {{ waypointRehearsalSummary }}
+            </span>
+            <span v-else-if="firstPlannedWaypoint">
               {{ waypointStore.waypoints.length }} 个草稿航点 · 首点 {{ firstPlannedWaypoint.lat.toFixed(5) }}°, {{ firstPlannedWaypoint.lon.toFixed(5) }}°
             </span>
-            <RouterLink :to="{ name: 'ground-station' }">编辑航点</RouterLink>
+            <code v-if="rehearsalStore.session" class="overview-rehearsal-id" :title="'演练编号 ' + rehearsalStore.session.id">
+              #{{ rehearsalStore.session.id.slice(-8) }}
+            </code>
+            <RouterLink :to="{ name: 'ground-station' }">{{ waypointRehearsalSummary ? '查看演练' : '编辑航点' }}</RouterLink>
           </div>
         </header>
         <div class="overview-fleet-ribbon">
@@ -2102,8 +2132,10 @@ watch((): WorkspaceHeaderState => ({
   min-height: 0;
   overflow: hidden;
 }
-.overview-waypoint-summary { display: flex; align-items: center; gap: 12px; min-width: 0; }
+.overview-waypoint-summary { display: flex; align-items: center; gap: 12px; min-width: 0; max-width: 100%; }
 .overview-waypoint-summary span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.overview-waypoint-summary .overview-rehearsal-status { color: #94bcc7; font-size: 11px; }
+.overview-rehearsal-id { color: #94bcc7; font-size: 11px; white-space: nowrap; }
 .overview-waypoint-summary a { color: #88e9df; font-size: 12px; white-space: nowrap; }
 
 @container overview-deck (max-height: 220px) {

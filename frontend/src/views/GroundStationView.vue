@@ -8,6 +8,7 @@ import GroundStationMap from '@/components/groundstation/GroundStationMap.vue'
 import GroundStationWaypointRehearsal from '@/components/groundstation/GroundStationWaypointRehearsal.vue'
 import { groundStationVehicleKey, useGroundStationVehicle } from '@/composables/useGroundStationVehicle'
 import { normalizePlatformDeviceCode, usePlatformWaypointStore } from '@/stores/platformWaypoint'
+import { useWaypointRehearsalStore } from '@/stores/waypointRehearsal'
 import type { MapCoordinate, MapFeature } from '@/types/groundStationMap'
 import {
   createGroundPlan,
@@ -43,7 +44,19 @@ const panel = ref<Panel>('items')
 const selection = ref<string | null>(null)
 const mapCenter = ref<MapCoordinate | null>(null)
 const flightMissionPreview = ref<MapFeature[]>([])
-const rehearsalMarker = ref<MapFeature | null>(null)
+const rehearsal = useWaypointRehearsalStore()
+const confirmedRoute = computed<MapFeature[]>(() => {
+  const session = rehearsal.session
+  if (!session || !rehearsal.draftOutdated) return []
+  const { route } = session
+  const target = session.phase === 'UPLOADED' ? null : session.targetWaypointId
+  const legs = target === null ? route.legs : route.legs.slice(0, route.legs.findIndex(leg => leg.to.id === target) + 1)
+  return [{
+    id: 'waypoint-rehearsal-route',
+    kind: 'rehearsal',
+    coordinates: [route.takeoff, ...legs.map(leg => leg.to)],
+  }]
+})
 const undoPlan = ref<GroundPlan | null>(null)
 const fileInput = ref<HTMLInputElement | null>(null)
 const fileMenu = ref<HTMLDetailsElement | null>(null)
@@ -133,7 +146,13 @@ const mapFeatures = computed<MapFeature[]>(() => {
     ...stationPlan.fence.map((point, index): MapFeature => ({ id: point.id, kind: 'fence', coordinates: [point], label: `F${index + 1}` })),
     ...stationPlan.rally.map((point, index): MapFeature => ({ id: point.id, kind: 'rally', coordinates: [point], label: `R${index + 1}` })),
     ...marker,
-    ...(rehearsalMarker.value ? [rehearsalMarker.value] : []),
+    ...confirmedRoute.value,
+    ...(rehearsal.progress ? [{
+      id: 'waypoint-rehearsal-aircraft',
+      kind: 'rehearsal' as const,
+      coordinates: [rehearsal.progress.point],
+      label: '演练无人机',
+    }] : []),
   ]
 })
 
@@ -146,7 +165,7 @@ watch(accountName, () => {
   ++fileReadVersion
   undoPlan.value = null
   selection.value = null
-  mapCenter.value = null
+  mapCenter.value = mode.value === 'plan' ? rehearsal.progress?.point ?? null : null
   if (draftReadFailed.value) {
     setFeedback('本机草稿未能读取。仍可新建任务或导入文件。', true)
   } else {
@@ -158,7 +177,7 @@ function showMode(next: 'plan' | 'flight') {
   mode.value = next
   tool.value = 'pan'
   surveyCorner.value = null
-  mapCenter.value = null
+  mapCenter.value = next === 'plan' ? rehearsal.progress?.point ?? null : null
   flightMissionPreview.value = []
 }
 
@@ -602,7 +621,7 @@ onBeforeUnmount(() => {
               <button v-if="undoPlan" type="button" @click="restorePlan">恢复上一份</button>
             </div>
             <GroundStationWaypointRehearsal v-if="panel === 'items'" :plan="plan" :selected-id="selection"
-              @marker="rehearsalMarker = $event" @center="centerMap" />
+              @center="centerMap" />
           </div>
         </aside>
 

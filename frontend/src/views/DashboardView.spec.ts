@@ -10,6 +10,7 @@ import { useMonitoringStore } from '@/stores/monitoring'
 import { usePlatformWaypointStore } from '@/stores/platformWaypoint'
 import { useRealtimeStore } from '@/stores/realtime'
 import { useUnityViewportStore } from '@/stores/unityViewport'
+import { useWaypointRehearsalStore } from '@/stores/waypointRehearsal'
 
 vi.mock('@/api/algorithm', () => ({
   fetchAlgorithms: vi.fn(async () => []),
@@ -25,6 +26,7 @@ vi.mock('@/api/mission', () => ({
 afterEach(() => {
   document.body.replaceChildren()
   localStorage.removeItem('ground-station.plan.v1:overview-test')
+  sessionStorage.removeItem('ground-station.rehearsal.v1:overview-test')
 })
 
 describe('DashboardView Unity overlay', () => {
@@ -95,6 +97,27 @@ describe('DashboardView Unity overlay', () => {
     await router.push('/')
     await nextTick()
     expect(overlay.querySelector('.overview-camera-tools')).not.toBeNull()
+
+    const rehearsal = useWaypointRehearsalStore()
+    waypointStore.draft.items.unshift({ id: 'preview-takeoff', kind: 'takeoff', lat: 31.24, lon: 121.39, altitudeM: 20 })
+    rehearsal.upload()
+    await nextTick()
+    const rehearsalStatus = () => wrapper.get('.overview-rehearsal-status')
+    expect(rehearsalStatus().attributes('role')).toBe('status')
+    expect(rehearsalStatus().text()).toBe('航点演练（仿真） · 已上传待起飞 · 已到达 0/1')
+    expect(wrapper.get('.overview-rehearsal-id').attributes('title')).toBe('演练编号 ' + rehearsal.session!.id)
+    expect(wrapper.get('.overview-waypoint-summary a').text()).toBe('查看演练')
+
+    rehearsal.start()
+    try {
+      await nextTick()
+      expect(rehearsalStatus().text()).toContain('模拟起飞中')
+    } finally {
+      rehearsal.abort()
+    }
+    waypointStore.draft.items[0]!.altitudeM = 30
+    await nextTick()
+    expect(rehearsalStatus().text()).toBe('航点演练（仿真） · 演练已中止 · 已到达 0/1 · 草稿已修改')
 
     await router.push('/?workspace=simulation')
     await nextTick()

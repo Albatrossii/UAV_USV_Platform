@@ -135,7 +135,8 @@ const paths = computed(() => validFeatures.value.flatMap(({ feature, points }) =
 }))
 
 const markers = computed(() => validFeatures.value.flatMap(({ feature, points }) => {
-  if (feature.kind === 'track' || ((feature.kind === 'route' || feature.kind === 'fence') && points.length > 1)) return []
+  if (feature.kind === 'track'
+    || (points.length > 1 && (feature.kind === 'route' || feature.kind === 'fence' || feature.kind === 'rehearsal'))) return []
   const point = points[0]!
   const screen = onScreen({ x: nearestWorldX(point.x, camera.value.x), y: point.y })
   if (screen.x < -24 || screen.y < -24 || screen.x > dimensions.value.width + 24 || screen.y > dimensions.value.height + 24) return []
@@ -447,6 +448,7 @@ defineExpose({ fitFeatures, resetView })
 .map-lines polyline, .map-lines polygon { fill: none; stroke-width: 3; stroke-linejoin: round; stroke-linecap: round; }
 .map-lines [data-kind='route'] { stroke: #6de6ed; }
 .map-lines [data-kind='track'] { stroke: #acd0ff; stroke-dasharray: 4 6; }
+.map-lines [data-kind='rehearsal'] { stroke: #e5b25a; stroke-dasharray: 4 6; }
 .map-lines [data-kind='fence'] { stroke: #f2cb6f; stroke-dasharray: 8 5; }
 .map-lines [data-kind='fence'] polygon { fill: #eeae432b; }
 

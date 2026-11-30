@@ -1,6 +1,6 @@
 import { flushPromises, mount } from '@vue/test-utils'
-import { createPinia, setActivePinia } from 'pinia'
-import { beforeEach, describe, expect, it, vi } from 'vitest'
+import { createPinia, disposePinia, setActivePinia, type Pinia } from 'pinia'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { useAuthStore } from '@/stores/auth'
 import { useMonitoringStore } from '@/stores/monitoring'
 import { usePlatformWaypointStore } from '@/stores/platformWaypoint'
@@ -9,9 +9,11 @@ import { groundPlanDistanceM } from '@/utils/groundStationPlan'
 import GroundStationView from '@/views/GroundStationView.vue'
 
 const draftKey = 'ground-station.plan.v1:planner-test'
+const testPinia: Pinia[] = []
 
 function createView(configure?: (store: ReturnType<typeof usePlatformWaypointStore>) => void) {
   const pinia = createPinia()
+  testPinia.push(pinia)
   setActivePinia(pinia)
   useAuthStore().user = { username: 'planner-test', role: 'ADMIN' }
   vi.spyOn(useMonitoringStore(), 'refresh').mockResolvedValue(undefined)
@@ -35,7 +37,14 @@ function createView(configure?: (store: ReturnType<typeof usePlatformWaypointSto
   })
 }
 
-beforeEach(() => { localStorage.removeItem(draftKey) })
+beforeEach(() => {
+  localStorage.removeItem(draftKey)
+  sessionStorage.clear()
+})
+
+afterEach(() => {
+  testPinia.splice(0).forEach(disposePinia)
+})
 
 describe('GroundStationView browser planning', () => {
   it('adds route and fence points to the corresponding layers and restores the local draft', async () => {
@@ -168,7 +177,50 @@ describe('GroundStationView browser planning', () => {
       const editAltitude = view.get('.point-editor').findAll('label').find(field => field.text().includes('航点高度'))!
       await editAltitude.get('input').setValue(60)
       expect(actions()[1]!.attributes('disabled')).toBeDefined()
-      expect(view.get('.rehearsal-feedback').text()).toBe('等待上传演练任务')
+      expect(view.get('.rehearsal [role="status"]').text()).toBe('演练完成')
+      expect(view.get('.rehearsal').text()).toContain('草稿已修改，下次起飞前请重新上传。')
+    } finally {
+      view.unmount()
+      vi.useRealTimers()
+    }
+  })
+
+  it('keeps a running rehearsal across view switches and restores the aborted result after remounting', async () => {
+    vi.useFakeTimers()
+    let view = createView(store => {
+      store.draft.items = [
+        { id: 'takeoff', kind: 'takeoff', lat: 31, lon: 121, altitudeM: 30 },
+        { id: 'first', kind: 'waypoint', lat: 31.001, lon: 121, altitudeM: 55 },
+      ]
+    })
+    try {
+      const button = (label: string) => view.get('.rehearsal-actions').findAll('button')
+        .find(action => action.text() === label)!
+      await button('上传到演练').trigger('click')
+      const taskId = view.get('.rehearsal-task code').text()
+      expect(button('上传到演练').attributes('disabled')).toBeDefined()
+      await button('模拟起飞').trigger('click')
+
+      await view.get('.mode-switch button:nth-child(2)').trigger('click')
+      expect(view.find('.rehearsal').exists()).toBe(false)
+      await vi.advanceTimersByTimeAsync(240)
+      await view.get('.mode-switch button:first-child').trigger('click')
+      expect(view.get('.rehearsal-task code').text()).toBe(taskId)
+      expect(view.get('.rehearsal [role="status"]').text()).toBe('模拟起飞中')
+      expect(button('模拟起飞').attributes('disabled')).toBeDefined()
+      expect(button('清除演练')).toBeUndefined()
+      await button('中止演练').trigger('click')
+
+      view.unmount()
+      testPinia.splice(0).forEach(disposePinia)
+      view = createView()
+      await vi.advanceTimersByTimeAsync(10_000)
+      expect(view.get('.rehearsal-task code').text()).toBe(taskId)
+      expect(view.get('.rehearsal [role="status"]').text()).toBe('演练已中止')
+      expect(button('模拟起飞').attributes('disabled')).toBeDefined()
+      await button('清除演练').trigger('click')
+      expect(view.find('.rehearsal-task').exists()).toBe(false)
+      expect(view.get('.rehearsal [role="status"]').text()).toBe('等待上传演练任务')
     } finally {
       view.unmount()
       vi.useRealTimers()
