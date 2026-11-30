@@ -5,7 +5,9 @@ import { nextTick } from 'vue'
 import { createMemoryHistory, createRouter } from 'vue-router'
 
 import DashboardView from '@/views/DashboardView.vue'
+import { useAuthStore } from '@/stores/auth'
 import { useMonitoringStore } from '@/stores/monitoring'
+import { usePlatformWaypointStore } from '@/stores/platformWaypoint'
 import { useRealtimeStore } from '@/stores/realtime'
 import { useUnityViewportStore } from '@/stores/unityViewport'
 
@@ -22,21 +24,28 @@ vi.mock('@/api/mission', () => ({
 
 afterEach(() => {
   document.body.replaceChildren()
+  localStorage.removeItem('ground-station.plan.v1:overview-test')
 })
 
 describe('DashboardView Unity overlay', () => {
   it.each([false, true])('preserves overview content and overlay lifecycle (embedded=%s)', async (embedded) => {
     const pinia = createPinia()
     setActivePinia(pinia)
+    useAuthStore().user = { username: 'overview-test', role: 'ADMIN' }
+    const waypointStore = usePlatformWaypointStore()
+    waypointStore.setSelectedDeviceCode(' UAV-07 ')
+    waypointStore.draft.items.push({ id: 'preview-waypoint', kind: 'waypoint', lat: 31.25, lon: 121.4, altitudeM: 50 })
     vi.spyOn(useMonitoringStore(), 'refresh').mockResolvedValue(undefined)
-    vi.spyOn(useMonitoringStore(), 'connectEvents').mockImplementation(() => {})
-    vi.spyOn(useMonitoringStore(), 'disconnectEvents').mockImplementation(() => {})
+    vi.spyOn(useMonitoringStore(), 'subscribeEvents').mockReturnValue(() => {})
     vi.spyOn(useRealtimeStore(), 'connect').mockImplementation(() => {})
     vi.spyOn(useUnityViewportStore(), 'show').mockImplementation(() => {})
 
     const router = createRouter({
       history: createMemoryHistory(),
-      routes: [{ path: '/', name: 'dashboard', component: { template: '<div />' } }],
+      routes: [
+        { path: '/', name: 'dashboard', component: { template: '<div />' } },
+        { path: '/ground-station', name: 'ground-station', component: { template: '<div />' } },
+      ],
     })
     await router.push('/?workspace=simulation')
     await router.isReady()
@@ -61,6 +70,8 @@ describe('DashboardView Unity overlay', () => {
     expect(wrapper.find('.overview-hf-statusbar').exists()).toBe(!embedded)
     expect(wrapper.find('.overview-taskbar').exists()).toBe(true)
     expect(wrapper.find('.overview-device-deck').exists()).toBe(true)
+    expect(wrapper.get('.overview-waypoint-summary').text()).toContain('1 个草稿航点')
+    expect(wrapper.get('.overview-waypoint-summary a').attributes('href')).toBe('/ground-station')
     expect(wrapper.find('[data-unity-runtime-viewport="dashboard"]').exists()).toBe(true)
     expect(wrapper.find('.overview-mission-console').exists()).toBe(false)
     expect(wrapper.get('[aria-label="任务控制台"]').text()).toContain('真实任务语音控制')
@@ -71,6 +82,7 @@ describe('DashboardView Unity overlay', () => {
     expect(wrapper.get('[data-test="node-communication-panel"]')).toBeTruthy()
     expect((wrapper.get('[data-test="nodes-panel"]').element as HTMLDetailsElement).open).toBe(false)
     expect(wrapper.emitted('workspace-status')?.slice(-1)[0]?.[0]).toMatchObject({
+      deviceCode: 'UAV-07',
       deviceContext: '全局态势',
       statuses: expect.arrayContaining([expect.objectContaining({ label: 'ROS 离线' })]),
     })

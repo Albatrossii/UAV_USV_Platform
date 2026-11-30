@@ -1,7 +1,11 @@
 package com.uavusv.platform.module.groundstation;
 
+import com.fasterxml.jackson.databind.node.ObjectNode;
 import com.uavusv.platform.common.api.ApiResponse;
 import jakarta.servlet.http.HttpSession;
+import jakarta.validation.Valid;
+import org.springframework.http.CacheControl;
+import org.springframework.http.ResponseEntity;
 import org.springframework.security.access.prepost.PreAuthorize;
 import org.springframework.security.core.Authentication;
 import org.springframework.web.bind.annotation.*;
@@ -14,6 +18,12 @@ public class GroundStationController {
 
     @GetMapping("/status")
     public ApiResponse<?> status(HttpSession session) { return ApiResponse.success(service.snapshot(session.getId())); }
+
+    @PostMapping("/missions/read")
+    @PreAuthorize("hasRole('ADMIN')")
+    public ResponseEntity<ApiResponse<ObjectNode>> readMission(@Valid @RequestBody GroundStationService.MissionRead request) {
+        return ResponseEntity.ok().cacheControl(CacheControl.noStore()).body(ApiResponse.success(service.readMission(request)));
+    }
 
     @PostMapping("/leases/{deviceCode}")
     @PreAuthorize("hasRole('ADMIN')")

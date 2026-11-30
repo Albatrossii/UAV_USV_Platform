@@ -24,6 +24,7 @@ export interface GroundDevice {
   gpsFix?: number | null
   positionAgeMs?: number | null
   supportedCommands: string[]
+  missionReadEnabled?: boolean
   videoUrl: string
   trajectory: [number, number][]
 }
@@ -40,6 +41,7 @@ export interface GroundSnapshot {
   enabled: boolean
   adapterOnline: boolean
   controlEnabled: boolean
+  missionReadEnabled?: boolean
   detail: string
   gatewayUrl: string
   protocol: string
@@ -50,6 +52,38 @@ export interface GroundSnapshot {
 export async function fetchGroundStation() {
   return (await http.get<ApiResponse<GroundSnapshot>>('/ground-station/status'))
     .data.data
+}
+
+export type GroundMissionType = 'MISSION' | 'FENCE' | 'RALLY'
+
+export interface GroundMissionItem {
+  seq: number
+  frame: number
+  command: number
+  current: number | boolean
+  autocontinue: number | boolean
+  x: number
+  y: number
+  z: number | null
+  param1: number | null
+  param2: number | null
+  param3: number | null
+  param4: number | null
+}
+
+export interface GroundMissionReadback {
+  deviceCode: string
+  type: GroundMissionType
+  items: GroundMissionItem[]
+}
+
+export async function readGroundMission(deviceCode: string, type: GroundMissionType, signal: AbortSignal) {
+  const csrf = await fetchCsrfToken()
+  const response = await http.post<ApiResponse<GroundMissionReadback>>(
+    '/ground-station/missions/read', { deviceCode, type },
+    { signal, headers: { [csrf.headerName]: csrf.token } },
+  )
+  return response.data.data
 }
 export async function groundLease(device: string, release = false) {
   const csrf = await fetchCsrfToken()

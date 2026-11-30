@@ -9,6 +9,8 @@ let refreshTimer: number | null = null
 let refreshInFlight = false
 let pendingRefresh: { overrides: RuntimeNodeQuery; silent: boolean } | null = null
 let sessionGeneration = 0
+let legacyEventsRequested = false
+const eventSubscribers = new Set<symbol>()
 
 interface MonitoringState {
   summary: RuntimeSummary | null
@@ -63,6 +65,20 @@ export const useMonitoringStore = defineStore('monitoring', {
       }
     },
     connectEvents() {
+      legacyEventsRequested = true
+      this.openEventStream()
+    },
+    subscribeEvents() {
+      const subscriber = Symbol('monitoring-events')
+      eventSubscribers.add(subscriber)
+      this.openEventStream()
+      return () => {
+        if (eventSubscribers.delete(subscriber) && !eventSubscribers.size && !legacyEventsRequested) {
+          this.closeEventStream()
+        }
+      }
+    },
+    openEventStream() {
       if (runtimeEvents) return
       const events = new EventSource('/api/monitoring/events')
       runtimeEvents = events
@@ -85,13 +101,19 @@ export const useMonitoringStore = defineStore('monitoring', {
       }
     },
     disconnectEvents() {
+      legacyEventsRequested = false
+      if (!eventSubscribers.size) this.closeEventStream()
+    },
+    closeEventStream() {
       runtimeEvents?.close()
       runtimeEvents = null
       if (refreshTimer !== null) window.clearTimeout(refreshTimer)
       refreshTimer = null
     },
     clearSession() {
-      this.disconnectEvents()
+      legacyEventsRequested = false
+      eventSubscribers.clear()
+      this.closeEventStream()
       sessionGeneration += 1
       refreshInFlight = false
       pendingRefresh = null

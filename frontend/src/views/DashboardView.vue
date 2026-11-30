@@ -14,7 +14,7 @@ import {
 } from '@lucide/vue'
 import { ElMessage, ElMessageBox } from 'element-plus'
 import { computed, onActivated, onBeforeUnmount, onDeactivated, onMounted, ref, watch } from 'vue'
-import { useRoute } from 'vue-router'
+import { RouterLink, useRoute } from 'vue-router'
 
 import ConsoleLayout from '@/components/layout/ConsoleLayout.vue'
 import type { WorkspaceHeaderState } from '@/components/layout/workspaceHeader'
@@ -30,8 +30,9 @@ import type { MissionAction } from '@/api/mission'
 import { issueRuntimeCommand } from '@/api/runtimeControl'
 import { syncSystemOverviewVoiceContext } from '@/api/voiceControl'
 import type { RuntimeCommandStatus, RuntimeCommandType } from '@/api/runtimeControl'
-import { issueSingleDeviceCommand } from '@/services/singleDeviceControl'
+import { issueOverviewDeviceCommand, OVERVIEW_RUNTIME_INSTANCE_ID } from '@/services/singleDeviceControl'
 import { useMonitoringStore } from '@/stores/monitoring'
+import { normalizePlatformDeviceCode as normalizeDeviceCode, usePlatformWaypointStore } from '@/stores/platformWaypoint'
 import { useRealtimeStore } from '@/stores/realtime'
 import { useActiveExperimentStore } from '@/stores/activeExperiment'
 import { useRealMissionRuntimeStore } from '@/stores/realMissionRuntime'
@@ -117,7 +118,12 @@ const enabledOverviewAlgorithms = computed(() => overviewAlgorithms.value.filter
 const trajectoryStore = useTrajectoryStore()
 const unityBridgeStore = useUnityBridgeStore()
 const unityViewportStore = useUnityViewportStore()
-const selectedDeviceCode = ref('')
+const waypointStore = usePlatformWaypointStore()
+const selectedDeviceCode = computed({
+  get: () => waypointStore.selectedDeviceCode,
+  set: waypointStore.setSelectedDeviceCode,
+})
+const firstPlannedWaypoint = computed(() => waypointStore.waypoints[0])
 const selectedCameraMode = ref('overview')
 const unityConnection = ref('等待 WebGL 构建')
 const lastUnityEvent = ref('暂无 Unity 回传事件')
@@ -128,6 +134,7 @@ const cameraZoomPercent = ref(100)
 const cameraToolsVisible = ref(false)
 const dashboardViewActive = ref(true)
 let selectedDeviceSyncedToUnity = ''
+let releaseMonitoringEvents: (() => void) | undefined
 let overviewCameraInitialized = false
 let lastOverviewRealtimePoseFrameKey = ''
 const commandFeedback = ref<Record<string, RuntimeCommandStatus | undefined>>({})
@@ -152,7 +159,7 @@ let unityPoseRunId = ''
 let freshnessTimer: number | null = null
 let overviewVoiceContextTimer: number | null = null
 const overviewVoiceContext = ref<VoiceRuntimeContext | null>(null)
-const unityInstanceId = 'overview-unity-01'
+const unityInstanceId = OVERVIEW_RUNTIME_INSTANCE_ID
 let lastRealOverviewScenarioKey = ''
 
 // SYSTEM_REALTIME runtime correlation ID v1: deterministic 31-bit FNV-1a
@@ -235,10 +242,6 @@ const expectedObservationDevices = [
   { code: 'usv-03', name: '协同无人艇 3', type: 'USV' as const },
 ]
 
-function normalizeDeviceCode(code: string) {
-  return code.trim().toLowerCase()
-}
-
 function hasRuntimePosition(node: RuntimeNode) {
   return node.positionX !== null && node.positionY !== null && node.positionZ !== null
 }
@@ -315,20 +318,19 @@ const unityControlReady = computed(() =>
   && overviewUnityChannel.value.platformReady,
 )
 
-function selectedOrDefaultDeviceCode(preferredType?: 'UAV' | 'USV') {
-  const devices = selectableDevices.value.filter((device) => !preferredType || device.type === preferredType)
-  const selected = devices.find(
-    (device) => normalizeDeviceCode(device.code) === normalizeDeviceCode(selectedDeviceCode.value),
-  )
+function isOverviewSceneDevice(code: string) {
+  return selectableDevices.value.some(device => normalizeDeviceCode(device.code) === code)
+}
+
+function overviewCameraDeviceCode() {
+  const devices = selectableDevices.value
+  if (isOverviewSceneDevice(selectedDeviceCode.value)) return selectedDeviceCode.value
   const online = devices.find((device) => device.status === 'ONLINE')
-  const fallback = selected ?? online ?? devices[0] ?? selectableDevices.value[0]
-  const code = normalizeDeviceCode(fallback?.code ?? (preferredType === 'USV' ? 'usv-01' : 'uav-01'))
-  selectedDeviceCode.value = code
-  return code
+  return normalizeDeviceCode((online ?? devices[0])?.code ?? 'uav-01')
 }
 
 function ensureOverviewCamera(force = false) {
-  const deviceCode = selectedOrDefaultDeviceCode()
+  const deviceCode = overviewCameraDeviceCode()
   if (!unityCameraReady.value) return
   if (!force && overviewCameraInitialized) return
   overviewCameraInitialized = true
@@ -389,27 +391,27 @@ const missionReadinessText = computed(() =>
       : `等待部署 ${quickControlDevices.value.length} 台围捕载具`,
 )
 
-const overviewFleetCards = computed(() =>
-  selectableDevices.value.map((device) => {
-    const code = normalizeDeviceCode(device.code)
-    const state = normalizeOperationalState(operationalStates.value[code], device.type === 'UAV' ? 'UAV' : 'USV')
-    const labels: Record<string, string> = {
-      UNKNOWN: '等待遥测', GROUNDED: '地面待命', TAKING_OFF: '起飞中', AIRBORNE: '空中执行',
-      HOLDING: '安全保持', RETURNING: '返航中', LANDING: '降落中', MOORED: '靠泊待命',
-      DEPARTING: '离泊中', SAILING: '航行中', STOPPED: '已停止', ERROR: '异常',
-    }
-    return {
-      ...device,
-      code,
-      state,
-      stateLabel: labels[state] ?? state,
-      feedback: commandFeedback.value[code],
-      batteryPercent: clampPercent(device.batteryLevel),
-      linkQuality: clampPercent(device.linkQualityPercent),
-      hasGeoCoordinate: device.latitude !== null && device.longitude !== null,
-    }
-  }),
-)
+function formatOverviewDevice(device: RuntimeNode) {
+  const code = normalizeDeviceCode(device.code)
+  const state = normalizeOperationalState(operationalStates.value[code], device.type === 'UAV' ? 'UAV' : 'USV')
+  const labels: Record<string, string> = {
+    UNKNOWN: '等待遥测', GROUNDED: '地面待命', TAKING_OFF: '起飞中', AIRBORNE: '空中执行',
+    HOLDING: '安全保持', RETURNING: '返航中', LANDING: '降落中', MOORED: '靠泊待命',
+    DEPARTING: '离泊中', SAILING: '航行中', STOPPED: '已停止', ERROR: '异常',
+  }
+  return {
+    ...device,
+    code,
+    state,
+    stateLabel: labels[state] ?? state,
+    feedback: commandFeedback.value[code],
+    batteryPercent: clampPercent(device.batteryLevel),
+    linkQuality: clampPercent(device.linkQualityPercent),
+    hasGeoCoordinate: typeof device.latitude === 'number' && typeof device.longitude === 'number',
+  }
+}
+
+const overviewFleetCards = computed(() => selectableDevices.value.map(formatOverviewDevice))
 
 type OverviewQuickAction = {
   label: string
@@ -418,10 +420,12 @@ type OverviewQuickAction = {
   danger?: boolean
 }
 
-const selectedOverviewDevice = computed(() =>
-  overviewFleetCards.value.find((device) => device.code === normalizeDeviceCode(selectedDeviceCode.value))
-  ?? overviewFleetCards.value[0],
-)
+const selectedOverviewDevice = computed(() => {
+  const selected = overviewFleetCards.value.find(device => device.code === selectedDeviceCode.value)
+  if (selected) return selected
+  const runtime = runtimeNodeByCode.value.get(selectedDeviceCode.value)
+  return runtime && (runtime.type === 'UAV' || runtime.type === 'USV') ? formatOverviewDevice(runtime) : null
+})
 const overviewRuntimeState = computed(() => realMissionRuntimeStore.runtimeState)
 const overviewMissionRunning = computed(() => realMissionRuntimeStore.isRunning)
 const overviewMissionTerminal = computed(() => realMissionRuntimeStore.isTerminal)
@@ -955,7 +959,7 @@ async function sendTrackedUnityCommand(
 }
 
 async function selectDevice(deviceCode: string) {
-  const normalizedCode = normalizeDeviceCode(deviceCode) || selectedOrDefaultDeviceCode()
+  const normalizedCode = normalizeDeviceCode(deviceCode) || overviewCameraDeviceCode()
   selectedDeviceCode.value = normalizedCode
   selectedCameraMode.value = 'device-follow'
   if (!unityCameraReady.value) {
@@ -969,7 +973,8 @@ async function selectDevice(deviceCode: string) {
 }
 
 async function switchCamera(mode: string) {
-  const deviceCode = selectedOrDefaultDeviceCode()
+  if (mode === 'device-follow' && !isOverviewSceneDevice(selectedDeviceCode.value)) return
+  const deviceCode = overviewCameraDeviceCode()
   unityBridgeStore.send('switchCamera', { mode, deviceCode })
   selectedCameraMode.value = mode
   if (mode === 'device-follow') selectedDeviceSyncedToUnity = deviceCode
@@ -1016,38 +1021,17 @@ async function sendVehicleCommand(
     const statuses: RuntimeCommandStatus[] = []
     // Send in order so each ROS result maps back to the correct device button.
     for (const deviceCode of command.deviceCodes) {
-      const status = await (async (): Promise<RuntimeCommandStatus> => {
-        const key = normalizeDeviceCode(deviceCode)
-        commandFeedback.value = { ...commandFeedback.value, [key]: 'PENDING' }
-        try {
-          const result = await issueSingleDeviceCommand({
-            commandType: command.commandType,
-            deviceCode: key,
-            payload: JSON.stringify({ source: 'SYSTEM_OVERVIEW' }),
-            detail: `${command.label} / ${deviceCode}`,
-            runtimeScope: 'SYSTEM_OVERVIEW',
-            runtimeInstanceId: unityInstanceId,
-          })
-          if (result.status === 'FAILED' || result.status === 'TIMEOUT') {
-            commandFeedback.value = { ...commandFeedback.value, [key]: result.status }
-            return result.status
-          }
-          const rosStatus = await realtimeStore.waitForCommandResult(result.commandKey, 90000)
-          const status: RuntimeCommandStatus = rosStatus === 'SUCCEEDED' ? 'SUCCEEDED'
-            : rosStatus === 'CANCELLED' ? 'CANCELLED'
-              : rosStatus === 'TIMEOUT' || rosStatus === 'EXPIRED' ? 'TIMEOUT' : 'FAILED'
-          commandFeedback.value = { ...commandFeedback.value, [key]: status }
-          if (status === 'SUCCEEDED') {
-            const state = operationalStateAfterCommand(command.commandType)
-            if (state) operationalStates.value = { ...operationalStates.value, [key]: state }
-          }
-          return status
-        } catch (error) {
-          const status: RuntimeCommandStatus = error instanceof Error && error.message.includes('超时') ? 'TIMEOUT' : 'FAILED'
-          commandFeedback.value = { ...commandFeedback.value, [key]: status }
-          return status
-        }
-      })()
+      const key = normalizeDeviceCode(deviceCode)
+      commandFeedback.value = { ...commandFeedback.value, [key]: 'PENDING' }
+      const status = await issueOverviewDeviceCommand(
+        { commandType: command.commandType, deviceCode, label: command.label },
+        (commandKey, timeoutMs) => realtimeStore.waitForCommandResult(commandKey, timeoutMs),
+      )
+      commandFeedback.value = { ...commandFeedback.value, [key]: status }
+      if (status === 'SUCCEEDED') {
+        const state = operationalStateAfterCommand(command.commandType)
+        if (state) operationalStates.value = { ...operationalStates.value, [key]: state }
+      }
       statuses.push(status)
     }
     const acknowledged = statuses.filter((status) => status === 'SUCCEEDED').length
@@ -1515,8 +1499,7 @@ function handleUnityMessage(message: UnityMessage) {
   }
 
   if (message.type !== 'cameraChanged' || payload.success === true) {
-    if (typeof payload.deviceCode === 'string' && payload.deviceCode.trim()) selectedDeviceCode.value = payload.deviceCode
-    if (message.type === 'cameraChanged' && payload.success === true && typeof payload.deviceCode === 'string' && payload.deviceCode.trim()) {
+    if (message.type === 'cameraChanged' && typeof payload.deviceCode === 'string' && payload.deviceCode.trim()) {
       selectedDeviceSyncedToUnity = normalizeDeviceCode(payload.deviceCode)
     }
     if (typeof payload.mode === 'string' && payload.mode.trim()) selectedCameraMode.value = payload.mode
@@ -1531,14 +1514,14 @@ function handleUnityError(message: string) {
 
 onMounted(() => {
   realtimeStore.connect()
-  selectedOrDefaultDeviceCode()
+  if (!selectedDeviceCode.value) selectedDeviceCode.value = overviewCameraDeviceCode()
   unityViewportStore.show('dashboard')
   freshnessTimer = window.setInterval(() => { freshnessClock.value = Date.now() }, 500)
   overviewVoiceContextTimer = window.setInterval(() => {
     void syncOverviewVoiceContext().catch(() => undefined)
   }, 3000)
   void monitoringStore.refresh({}, true).then(pushPoseFrameToUnity)
-  monitoringStore.connectEvents()
+  releaseMonitoringEvents = monitoringStore.subscribeEvents()
   void loadOverviewMission().catch(() => undefined)
   void fetchAlgorithms().then((items) => {
     overviewAlgorithms.value = items.length ? items : [...overviewAlgorithmFallbacks]
@@ -1565,7 +1548,7 @@ onBeforeUnmount(() => {
   if (overviewVoiceContextTimer !== null) window.clearInterval(overviewVoiceContextTimer)
   if (trajectoryToggleTimer !== null) window.clearTimeout(trajectoryToggleTimer)
   if (cameraToolsTimer !== null) window.clearTimeout(cameraToolsTimer)
-  monitoringStore.disconnectEvents()
+  releaseMonitoringEvents?.()
 })
 
 watch(
@@ -1801,7 +1784,7 @@ watch((): WorkspaceHeaderState => ({
               :key="mode.value"
               type="button"
               :class="{ active: selectedCameraMode === mode.value }"
-              :disabled="cameraCommandBusy || !unityCameraReady"
+              :disabled="cameraCommandBusy || !unityCameraReady || (mode.value === 'device-follow' && !isOverviewSceneDevice(selectedDeviceCode))"
               @click="switchCamera(mode.value)"
             >
               {{ mode.label }}
@@ -1912,7 +1895,12 @@ watch((): WorkspaceHeaderState => ({
       >
         <header class="overview-section-title">
           <h3>设备控制</h3>
-          <span>点击设备卡片切换观察视角与快捷指令</span>
+          <div class="overview-waypoint-summary">
+            <span v-if="firstPlannedWaypoint">
+              {{ waypointStore.waypoints.length }} 个草稿航点 · 首点 {{ firstPlannedWaypoint.lat.toFixed(5) }}°, {{ firstPlannedWaypoint.lon.toFixed(5) }}°
+            </span>
+            <RouterLink :to="{ name: 'ground-station' }">编辑航点</RouterLink>
+          </div>
         </header>
         <div class="overview-fleet-ribbon">
           <button
@@ -2114,6 +2102,9 @@ watch((): WorkspaceHeaderState => ({
   min-height: 0;
   overflow: hidden;
 }
+.overview-waypoint-summary { display: flex; align-items: center; gap: 12px; min-width: 0; }
+.overview-waypoint-summary span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.overview-waypoint-summary a { color: #88e9df; font-size: 12px; white-space: nowrap; }
 
 @container overview-deck (max-height: 220px) {
   .overview-device-deck { padding: 7px 9px 8px; }

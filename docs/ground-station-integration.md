@@ -1,7 +1,38 @@
 # HyperQGC 地面站接入与硬件联调
 
-平台入口：`/ground-station`。地面站独立于系统总览、算法仿真；不会把真实设备状态写进 Unity 仿真通道。
-页面使用真实适配器快照，没有内置演示设备或假成功回执。设备未连接时显示离线和空值。
+## 网页地面站
+
+登录平台后进入独立入口 `/ground-station`。地面站和系统总览共用平台设备、实时遥测和当前设备选择。系统总览可查看同一账号在本机浏览器保存的航点草稿。设备控制从系统总览进入，飞行监控读取同一运行时的控制记录。
+
+| 工作区 | 当前功能 | 使用条件 |
+| --- | --- | --- |
+| 任务规划 | 地图点选起飞点、航点、兴趣点，绘制多边形围栏，添加集结点，生成矩形往返航线。起飞点和航点支持高度及水平航段距离 | 草稿按登录账号保存在当前浏览器 |
+| 航线预览 | 点位间预计距离、按设定巡航速度估算时间、相对高度预览、返回航线起点 | 计算用于本地规划，实际地形与飞行耗时需要现场确认 |
+| 航点演练 | 校验起飞点、航点、高度、距离和速度，上传到本机演练后模拟起飞。可按顺序飞完全程或在选中的航点结束 | 每次修改任务后重新上传至演练环境 |
+| 任务文件 | 导入和导出平台 `.ground-plan.json`，导入和导出兼容子集的 QGroundControl `.plan` | 兼容直线航点、起飞、兴趣点、单个包含型多边形围栏及集结点，遇到不兼容的数据会提示 |
+| 飞控任务回读 | 按类型读取设备已保存的航线、围栏和集结点。地图预览可定位点，并可导出 MAVLink 原始项 | 管理员、已启用的适配器和经配置验证的 MAVLink 2 设备端点 |
+| 飞行监控 | 展示平台设备、定位、轨迹和运行时控制记录。已配置的视频源可查看画面 | 平台监测与实时链路可用；所选设备视频与飞控回读需要适配器映射 |
+| 平台云台 | 在飞行监控中切换平台独立光电源，查看更新的 JPEG 画面。适配器开放时可按住方向操作、松开停止或回中 | 视频与控制是两条独立链路。控制还要求管理员、控制开关和适配器指令白名单 |
+
+默认底图为随项目交付的离线卫星概览，来源为 [NASA Earth Observatory · Blue Marble](https://science.nasa.gov/earth/earth-observatory/blue-marble-next-generation/base-topography-bathymetry/)，由 5400×2700 全球影像重投影至 Web Mercator。原影像分辨率约 8 km，近距规划可切换在线详细底图并核对精度。
+
+在线街道图层默认从 OpenStreetMap 按当前视野请求。有内部底图服务时，通过 `VITE_GROUND_STATION_XYZ_TILES` 设置 `{z}/{x}/{y}` 模板，通过 `VITE_GROUND_STATION_XYZ_ATTRIBUTION` 标注来源，然后重启或重新构建前端。[OpenStreetMap 瓦片使用政策](https://operations.osmfoundation.org/policies/tiles/)
+
+完整保存本地草稿请用平台 JSON。导出 QGC `.plan` 时，已导入的任务按源文件保留固件、载具、起飞位置和指令参数。新建任务需确认固件、载具类型和起飞位置（含海拔）。「规划返回航线起点」与飞控返航语义不同，启用时请保留平台 JSON。实际 HyperQGC 文件兼容性须使用厂商版本离线验证。[QGroundControl Plan 格式](https://docs.qgroundcontrol.com/Stable_V4.3/en/qgc-dev-guide/file_formats/plan.html)
+
+### 飞控回读联调
+
+1. 在适配器与平台后端的启动环境同时设置 `GROUND_STATION_MISSION_READ_ENABLED=true`，在 `vehicle-gateway/config.local.json` 只对已核实的设备设置 `missionReadEnabled: true`。
+2. 与硬件组核对设备的 `systemId`、`componentId` 和对端 **实际发送 MAVLink 2 心跳与计划回复**的 IPv4 地址和 UDP 端口。一台设备通过 HyperQGC 转发时，先确认应用能双向转发该设备的计划协议消息。
+3. 使用管理员账号在飞行监控中选中设备，再选航线、围栏或集结点并点击「读取飞控」。回读预览与当前草稿分开。协议请求只读取设备已有内容，具备独立的超时、来源校验和条目上限。
+
+回读不改写设备计划。任务下发、厂商特有批量操作、编队和串口扩展仍需实际型号、固件、协议和台架验证。[MAVLink 2 计划协议](https://mavlink.io/en/services/mission.html#download-a-plan-from-the-vehicle)
+
+云台沿用[光电视觉的现有网关配置](gimbal-camera-integration.md)。当前实现接的是平台光电源，不会根据飞行监控的选中设备猜测摄像头归属。海康等其他型号需先确认设备型号及其可用接口。
+
+## 平台遥测适配器参考
+
+下文记录独立 MAVLink 适配器的配置及原有接口。当前地面站从适配器获取回读能力和设备视频源，实机设备控制沿用系统总览的运行时链路。现有 ROS 接口未定义航点任务上传与执行。
 
 ## 接入结构
 
@@ -11,12 +42,12 @@ HyperQGC / 设备 MAVLink UDP
 vehicle-gateway（pymavlink，UDP 解析、标识映射、命令白名单）
            ⇅ 私有 HTTP + X-Adapter-Token
 Spring Boot /api/ground-station（登录、CSRF、管理员权限、会话控制租约、数据库审计）
-           ⇅ 每秒快照；控制请求使用 POST
-Vue 地面站（设备选择、定位、轨迹、遥测、视频和命令记录）
+           ⇅ 快照接口；控制请求使用 POST
+授权的遥测客户端
 ```
 
 这条链路不依赖 ROS 在线，不切换现有 `COMMAND_DISPATCH_MODE`，也不经过公开的 mock 网关。
-为避免混入现有 ROS/Unity 的权威数据，首版独立轮询地面站快照；未接入共享 RealtimeHub。
+遥测快照使用独立接口，未接入共享 RealtimeHub。
 
 ## 首次启动：先只读
 
@@ -35,6 +66,7 @@ Copy-Item vehicle-gateway/config.example.json vehicle-gateway/config.local.json
 - `type`：`UAV` 或 `USV`；不能从业务编号自动推断设备身份。
 - `peerHost/peerPort`：HyperQGC 的 IPv4 与反向监听端口。不会自动学习控制目标地址。
 - `commands`：首轮保持 `[]`。这是现场确认后的操作白名单，不是软件自动发现的能力。
+- `missionReadEnabled`：默认 `false`。仅在确认实际 MAVLink 2 回包端点及设备支持后逐台打开。
 - `videoUrl`：可选，填写浏览器可直接播放的 HTTP(S) 视频源。原始 RTSP、WebRTC 信令需另接媒体网关，不能直接填入 video 标签。
 
 在启动适配器和后端的两个终端中设置相同的私密令牌（至少 32 字符）。不要把实际令牌提交到仓库或放入命令行参数：
@@ -78,11 +110,11 @@ vehicle-gateway/.venv/Scripts/python.exe vehicle-gateway/gateway.py --config veh
 若不同设备共享一个反向监听端口，必须先证明 HyperQGC 根据 MAVLink target_system 正确路由，不能假定它会这样做。
 源系统 ID 254、组件 ID 190 属于适配器；硬件组需确认与现场其他地面站身份无冲突。
 
-## 页面操作与控制边界
+## 遥测适配器 API 的控制边界
 
-管理员点击“申请控制”获取当前设备 30 秒会话租约；页面每 10 秒续租。切换设备、离开页面会尝试释放，页面关闭时由服务端到期释放。
+平台控制 API 要求管理员取得当前设备的 30 秒会话租约。客户端可续租或显式释放，服务端会回收过期租约。
 这是平台内会话互斥，不会锁住外部 HyperQGC、遥控器或飞控控制权。联调时必须约定实际控制权归属。
-默认后端和适配器都关闭控制，且设备 commands 白名单为空。只读阶段不能通过页面按钮直接启用控制。
+默认后端和适配器都关闭控制，且设备 `commands` 白名单为空。原版客户端会话的权限由会话服务单独管理。
 
 硬件组确认后，在两个进程中明确设置 `GROUND_STATION_CONTROL_ENABLED=true` 并重启；再给相应设备配置白名单：
 
@@ -110,7 +142,7 @@ ArduCopter 起飞还要求心跳处于 GUIDED（custom_mode=4）且已解锁；L
 - GLOBAL_POSITION_INT 提供经纬度、海拔、相对起飞点高度、地速、航向；分别按标准单位换算。
 - SYS_STATUS 提供电量与电压；GPS_RAW_INT 提供定位类型和卫星数。
 - 各组遥测分别判断 5 秒新鲜度；只有心跳不能让旧位置/电量变成新数据。
-- 页面局部投影显示实际经纬度与最近最多 500 个轨迹点，不显示虚构海岸；正式地理底图待确认地图服务与坐标体系后接入。
+- 快照返回实际经纬度与最近最多 500 个轨迹点，浏览器将新鲜定位和轨迹叠加到地面站底图。
 - 视频独立配置；当前未实现 RTSP 转码或 WebRTC 会话网关。
 
 ## 验证与联调顺序
