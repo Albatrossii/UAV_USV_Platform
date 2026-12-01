@@ -1,6 +1,8 @@
 import { ref, shallowRef } from 'vue'
 import type SimulationUnityWebglPanel from '@/components/unity/SimulationUnityWebglPanel.vue'
 import type { UnityWindowMessage } from '@/utils/unityWebglProtocol'
+import type { AlgorithmRuntimeFrame } from '@/types/mission'
+import { emptyEnemyTracks } from '@/utils/enemyIntentPresentation'
 
 export type SimulationTacticalNotice = {
   eventId: string
@@ -111,6 +113,9 @@ export function resetTacticalNotices() {
 // One simulation owner, independent of the real-device runtime. The view owns
 // business state; App owns the iframe DOM so KeepAlive cannot detach it.
 export const simulationRuntime = {
+  frame: shallowRef<AlgorithmRuntimeFrame | null>(null),
+  enemyTracks: shallowRef(emptyEnemyTracks()),
+  missionState: ref('STOPPED'),
   requested: ref(false),
   recovering: ref(false),
   recoveryError: ref(''),

@@ -22,6 +22,7 @@ import NodeCommunicationPanel from '@/components/monitoring/NodeCommunicationPan
 import CompactNodeViewBar from '@/components/monitoring/CompactNodeViewBar.vue'
 import CommandGroupSummary from '@/components/monitoring/CommandGroupSummary.vue'
 import EnemyIntentPanel, { type EnemyIntentConfig } from '@/components/monitoring/EnemyIntentPanel.vue'
+import { appendEnemyTracks, emptyEnemyTracks, intentNames, showsEnemyTracks } from '@/utils/enemyIntentPresentation'
 import { nodeMonitoringKey, useNodeMonitoring } from '@/composables/useNodeMonitoring'
 import { buildNodeCommunicationRows } from '@/utils/nodeCommunication'
 import { ApiClientError } from '@/api/http'
@@ -154,6 +155,7 @@ const recoveringScene = simulationRuntime.recovering
 let savedScenario: Record<string, unknown> | null = restoredRuntime?.savedScenario ?? null
 let latestPoseBatch: Record<string, unknown> | null = restoredRuntime?.latestPoseBatch ?? null
 let recoveryTimer: number | undefined
+let scenarioAckTimer: number | undefined
 let recoveryPoseSequence: number | null = null
 let restoredCamera = { mode: 'overview', deviceCode: '' }
 const unityReady = ref(false)
@@ -192,6 +194,7 @@ const registeredVoiceRunId = ref<number | null>(restoredRuntime?.state.runId ?? 
 const algorithmPrepareError = ref('')
 const algorithmPreparing = ref(false)
 const missionActionMessage = ref('')
+const sceneSetupError = ref('')
 const webglExpanded = ref(false)
 const leftPanelCollapsed = ref(false)
 const panelTransitioning = ref(false)
@@ -221,11 +224,32 @@ const sceneLocked = computed(() => (
 ))
 const commandTargetCount = ref(restoredRuntime?.currentAlgorithmFrame?.metrics?.threatCount === 1 ? 1 : 2)
 const restoredEnemyIntent = restoredRuntime?.currentAlgorithmFrame?.metrics?.enemyIntent as Record<string, unknown> | undefined
-const enemyIntentConfig = ref<EnemyIntentConfig>({
+const intentPreferenceKey = `virtual-fleet.enemy-intent.v1:${runtimeRecoveryUser}`
+function loadIntentPreference(): EnemyIntentConfig | null {
+  if (!runtimeRecoveryUser) return null
+  try {
+    const raw = localStorage.getItem(intentPreferenceKey)
+    if (!raw) return null
+    const stored = JSON.parse(raw) as Partial<EnemyIntentConfig> | null
+    if (!stored || typeof stored.enabled !== 'boolean'
+      || (stored.mode !== 'automatic' && stored.mode !== 'manual')
+      || typeof stored.scenario !== 'string'
+      || (stored.scenario !== 'random' && !Object.keys(intentNames).includes(stored.scenario))) return null
+    return { enabled: stored.enabled, mode: stored.mode, scenario: stored.scenario }
+  } catch {
+    return null
+  }
+}
+const restoredIntentLocked = restoredRuntime?.state.mission === 'RUNNING' || restoredRuntime?.state.mission === 'PAUSED'
+const enemyIntentConfig = ref<EnemyIntentConfig>((restoredIntentLocked ? null : loadIntentPreference()) ?? {
   enabled: restoredEnemyIntent?.enabled === true,
   mode: restoredEnemyIntent?.mode === 'automatic' ? 'automatic' : 'manual',
   scenario: String(restoredEnemyIntent?.scenario ?? 'random'),
 })
+watch(enemyIntentConfig, config => {
+  if (!runtimeRecoveryUser || authStore.user?.username !== runtimeRecoveryUser) return
+  try { localStorage.setItem(intentPreferenceKey, JSON.stringify(config)) } catch { /* best-effort */ }
+}, { flush: 'sync' })
 watch(() => enemyIntentConfig.value.enabled, enabled => {
   if (enabled) commandTargetCount.value = 2
 })
@@ -278,6 +302,13 @@ const algorithmMissionPhase = computed(() => String(
   || (state.mission === 'RUNNING' ? 'TRANSIT' : 'READY'),
 ).toUpperCase())
 const missionMetrics = computed(() => currentAlgorithmFrame.value?.metrics ?? {})
+const restoredPlaybackRate = Number(restoredRuntime?.currentAlgorithmFrame?.metrics?.simulationPlaybackRate)
+const simulationPlaybackRate = ref([1, 2, 4, 8].includes(restoredPlaybackRate) ? restoredPlaybackRate : 2)
+watch(currentAlgorithmFrame, frame => {
+  simulationRuntime.enemyTracks.value = frame && showsEnemyTracks(frame)
+    ? appendEnemyTracks(simulationRuntime.enemyTracks.value, frame) : emptyEnemyTracks()
+  simulationRuntime.frame.value = frame
+}, { immediate: true, flush: 'sync' })
 // A child algorithm can finish while the single-device wrapper still waits
 // for an operator decision, a return, or the final presentation receipt. Only
 // the committed runtime terminal state completes all three display elements.
@@ -476,6 +507,7 @@ const state = reactive(restoredRuntime?.state ?? {
   runId: 7001,
   sequence: 0,
 })
+watch(() => state.mission, mission => { simulationRuntime.missionState.value = mission }, { immediate: true, flush: 'sync' })
 
 let runtimeRecoveryWriteTimer: number | undefined
 
@@ -581,6 +613,25 @@ const missionActionDisabled = computed(() => {
   if (state.mission === 'PAUSED') return !algorithmPrepared.value
   return !unityReady.value || scenarioLoading.value || scenarioReadyRunId.value !== state.runId
 })
+const sceneSetupStatus = computed(() => {
+  if (sceneSetupError.value) return sceneSetupError.value
+  if (recoveringScene.value) return '正在恢复 Unity 场景…'
+  if (scenarioLoading.value) {
+    return algorithmPrepared.value || !isEscortAlgorithm.value
+      ? '正在等待 Unity 校验场景…'
+      : enemyIntentConfig.value.enabled ? '正在加载意图模型与回放首帧…' : '正在准备算法首帧…'
+  }
+  if (algorithmPreparing.value) return '正在启动算法运行器…'
+  return ''
+})
+
+function failSceneSetup(message: string) {
+  clearTimeout(scenarioAckTimer)
+  scenarioLoading.value = false
+  scenarioReadyRunId.value = null
+  sceneSetupError.value = message
+  addLog(message)
+}
 
 function addLog(message: string) {
   const time = new Date().toLocaleTimeString('zh-CN', { hour12: false })
@@ -664,6 +715,7 @@ function finalizeTerminalMission(status: string, sequence: number) {
 }
 
 function onUnityLoading() {
+  clearTimeout(scenarioAckTimer)
   clearTimeout(initialCameraTimer)
   latestCameraRequestId = ''
   cameraFeedback.value = ''
@@ -701,6 +753,7 @@ function finishSceneRecovery() {
   recoveryPoseSequence = null
   recoveringScene.value = false
   scenarioLoading.value = false
+  sceneSetupError.value = ''
   scenarioReadyRunId.value = state.runId
   simulationRuntime.recoveryError.value = ''
   if (restoredCamera.deviceCode) send('selectDevice', { deviceCode: restoredCamera.deviceCode })
@@ -833,7 +886,7 @@ async function onUnityReady() {
 function onUnityError(message: string) {
   unityReady.value = false
   if (recoveringScene.value) failSceneRecovery(message)
-  else scenarioLoading.value = false
+  else failSceneSetup(`Unity 场景加载失败：${message}`)
   addLog(`Unity 错误: ${message}`)
 }
 
@@ -865,6 +918,11 @@ function onUnityMessage(message: UnityMessage) {
     if (recoveringScene.value) {
       if (!success) failSceneRecovery('Unity 场景恢复失败，请重试；原任务未重置。')
       else if (recoveryPoseSequence === null) restoreLatestPose()
+      return
+    }
+    clearTimeout(scenarioAckTimer)
+    if (!success) {
+      failSceneSetup(String(message.payload?.message ?? 'Unity 未通过场景校验，请重新生成场景。'))
       return
     }
     // Both scenarioLoaded and scenarioReady may acknowledge the same scene.
@@ -901,12 +959,11 @@ function onUnityMessage(message: UnityMessage) {
       try {
         initialScenarioPoses.value = reconcileInitialScenePoses(returnedPoses)
       } catch (error) {
-        scenarioReadyRunId.value = null
-        scenarioLoading.value = false
-        missionActionMessage.value = error instanceof Error ? error.message : String(error)
-        addLog(`shore scene readiness blocked: ${missionActionMessage.value}`)
+        const text = error instanceof Error ? error.message : String(error)
+        failSceneSetup(text)
         return
       }
+      sceneSetupError.value = ''
       addLog(`scenario initial poses: ${initialScenarioPoses.value.length}`)
       // Frame the validated preview only after Unity has created every
       // scenario object. Sending overview while loadScenario is still in
@@ -1089,6 +1146,7 @@ async function generateScenario() {
   pendingTerminalSequence.value = null
   pendingTerminalStatus.value = null
   missionActionMessage.value = ''
+  sceneSetupError.value = ''
   algorithmPrepared.value = false
   algorithmPreparePromise = null
   stopAlgorithmPolling()
@@ -1114,14 +1172,14 @@ async function generateScenario() {
     const prepared = await prepareExternalAlgorithm(true, [])
     if (state.runId !== generationRunId) return
     if (!prepared) {
-      scenarioLoading.value = false
-      missionActionMessage.value = algorithmPrepareError.value
+      failSceneSetup(algorithmPrepareError.value
         ? `护航权威首帧准备失败：${algorithmPrepareError.value}`
-        : '护航权威首帧未就绪，本次场景未加载。'
+        : '护航权威首帧未就绪，本次场景未加载。')
       return
     }
     try {
       const frames = await fetchAlgorithmFrames(state.runId, 0)
+      if (state.runId !== generationRunId) return
       const firstFrame = [...frames]
         .filter(frame => frame.sequence > 0)
         .sort((left, right) => left.sequence - right.sequence)[0]
@@ -1145,14 +1203,20 @@ async function generateScenario() {
       consumeTacticalEvents(firstFrame)
       addLog(`authoritative escort preview ready: sequence=${firstFrame.sequence}`)
     } catch (error) {
-      scenarioLoading.value = false
+      if (state.runId !== generationRunId) return
       algorithmPrepared.value = false
       algorithmPrepareError.value = error instanceof Error ? error.message : String(error)
-      missionActionMessage.value = `护航权威首帧获取失败：${algorithmPrepareError.value}`
+      failSceneSetup(`护航权威首帧获取失败：${algorithmPrepareError.value}`)
       return
     }
   }
   addLog(`loadScenario pending: runId=${state.runId}`)
+  clearTimeout(scenarioAckTimer)
+  scenarioAckTimer = window.setTimeout(() => {
+    if (state.runId === generationRunId && scenarioLoading.value) {
+      failSceneSetup('Unity 场景校验超过 20 秒，请重新生成场景。')
+    }
+  }, 20_000)
   send('loadScenario', {
     runtimeMode: 'VIRTUAL_SIMULATION',
     startFromShore: true,
@@ -1199,6 +1263,7 @@ function buildAlgorithmPrepareConfig(initialPoses: ScenarioInitialPose[]) {
     previewEnabled: true,
     threatMinDistanceM: isCaptureAlgorithm.value ? 90 : 170,
     standaloneVirtualSimulation: true,
+    simulationPlaybackRate: simulationPlaybackRate.value,
     returnInfrastructure: returnInfrastructure.value,
   }
 }
@@ -1413,6 +1478,7 @@ async function resetMission() {
   commandCameraDirector.cancel()
   commandReturnCamera = null
   clearTimeout(recoveryTimer)
+  clearTimeout(scenarioAckTimer)
   clearTacticalNotices()
   savedScenario = null
   latestPoseBatch = null
@@ -1440,6 +1506,8 @@ async function resetMission() {
   registeredVoiceRunId.value = null
   initialScenarioPoses.value = []
   scenarioReadyRunId.value = null
+  scenarioLoading.value = false
+  sceneSetupError.value = ''
   selectedDevice.value = ''
   cameraFollowDevice.value = ''
   addLog('missionReset: 清理算法、轨迹和 Unity 运行实例')
@@ -1839,6 +1907,7 @@ onMounted(() => {
 })
 
 onBeforeUnmount(() => {
+  clearTimeout(scenarioAckTimer)
   window.removeEventListener('keydown', handleEscortKey)
   window.removeEventListener('message', handleEscortFrameKey)
   window.removeEventListener('pagehide', persistRuntimeRecovery)
@@ -2040,6 +2109,14 @@ watch((): WorkspaceHeaderState => ({
           </div>
           <div class="vf-view-toolbar">
             <div class="vf-command-actions">
+              <label class="vf-playback-control" title="同步加快各艇的仿真演示，切换倍速会重新生成场景">
+                <span>演示速度</span>
+                <select v-model.number="simulationPlaybackRate" aria-label="仿真演示速度"
+                  :disabled="sceneLocked || scenarioLoading" @change="generateScenario">
+                  <option :value="1">1×</option><option :value="2">2×</option><option :value="4">4×</option>
+                  <option :value="8">8× 快速演示</option>
+                </select>
+              </label>
               <button class="vf-button success" type="button" :title="state.mission === 'PAUSED' ? '继续任务' : isEscortAlgorithm ? '编队护航（H）' : '开始任务'" :disabled="missionActionDisabled || flightCommandBusy" @click="startMission">
                 <Play :size="15" /> <span>{{ algorithmPreparing ? '准备中' : state.mission === 'PAUSED' ? '继续' : isEscortAlgorithm ? '编队护航（H）' : '开始' }}</span>
               </button>
@@ -2055,6 +2132,11 @@ watch((): WorkspaceHeaderState => ({
               <button type="button" aria-label="全局视角" title="全局观察无人机与无人艇" :class="{ active: cameraMode === 'overview' }" :aria-pressed="cameraMode === 'overview'" :disabled="!cameraControlsReady" @click="setOverviewCamera"><Globe2 :size="15" /><span>全局视角</span></button>
               <small class="vf-camera-status" :class="{ error: cameraFeedback }" role="status" aria-live="polite">{{ cameraStatus }}</small>
             </div>
+          </div>
+          <div v-if="sceneSetupStatus" class="vf-scene-status" :class="{ error: sceneSetupError }" role="status">
+            <span>{{ sceneSetupStatus }}</span>
+            <button v-if="sceneSetupError && unityReady && !recoveringScene" type="button"
+              class="vf-button" :disabled="sceneLocked || scenarioLoading" @click="generateScenario">重新生成</button>
           </div>
           </div>
           </Teleport>
@@ -2109,6 +2191,10 @@ watch((): WorkspaceHeaderState => ({
 </template>
 
 <style scoped>
+.vf-scene-status { display: flex; align-items: center; gap: 8px; padding: 4px 10px; color: #a6dfd2; font-size: 11px; }
+.vf-scene-status.error { color: #ffd1a1; }
+.vf-playback-control { display: flex; align-items: center; gap: 5px; color: #b2d7d2; font-size: 11px; white-space: nowrap; }
+.vf-playback-control select { padding: 5px; color: #8bf2d7; background: #0c2b31; border: 1px solid #37636a; border-radius: 5px; }
 .vf-flight-preparation { display: flex; flex-wrap: wrap; gap: 6px 16px; padding: 8px 12px; border-bottom: 1px solid #24454b; font-size: 12px; }
 .vf-flight-preparation p { width: 100%; margin: 0; color: #a5c9cc; }
 .vf-flight-preparation > div { display: flex; align-items: center; gap: 6px; }

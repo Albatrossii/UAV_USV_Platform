@@ -130,6 +130,7 @@ describe('VirtualFleetConfigView minimal simulation interface', () => {
     simulationRuntime.recovering.value = false
     archiveError.value = ''
     sessionStorage.clear()
+    localStorage.removeItem('virtual-fleet.enemy-intent.v1:admin')
     vi.unstubAllGlobals()
     vi.useRealTimers()
   })
@@ -548,5 +549,38 @@ describe('VirtualFleetConfigView minimal simulation interface', () => {
     expect(setup.state.sequence).toBe(2)
     expect(setup.state.mission).toBe('COMPLETING')
     expect(appendExperimentFrame).not.toHaveBeenCalled()
+  })
+
+  it('defaults to accelerated demos, locks the rate while running, and shares only the current frame', async () => {
+    const { wrapper, setup } = await createView()
+    const rate = wrapper.get('[aria-label="仿真演示速度"]')
+    expect((rate.element as HTMLSelectElement).value).toBe('2')
+    expect(rate.attributes('disabled')).toBeDefined()
+    setup.state.mission = 'STOPPED'
+    await flushPromises()
+    expect(rate.attributes('disabled')).toBeUndefined()
+    setup.currentAlgorithmFrame = frame(9)
+    await flushPromises()
+    expect(simulationRuntime.frame.value?.sequence).toBe(9)
+    setup.currentAlgorithmFrame = null
+    await flushPromises()
+    expect(simulationRuntime.frame.value).toBeNull()
+  })
+
+  it('remembers the chosen intent sample without depending on a recoverable algorithm frame', async () => {
+    const initial = await createView()
+    Object.assign(initial.setup.state, { algorithm: 'ESCORT_GUARD', mission: 'STOPPED' })
+    await flushPromises()
+    await initial.wrapper.get('.enemy-intent-panel input[type="checkbox"]').setValue(true)
+    await initial.wrapper.get('[aria-label="意图识别演示轨迹"]').setValue('evasion')
+    initial.wrapper.unmount()
+    wrappers.splice(wrappers.indexOf(initial.wrapper), 1)
+    sessionStorage.clear()
+
+    const restored = await createView()
+    Object.assign(restored.setup.state, { algorithm: 'ESCORT_GUARD', mission: 'STOPPED' })
+    await flushPromises()
+    expect((restored.wrapper.get('.enemy-intent-panel input[type="checkbox"]').element as HTMLInputElement).checked).toBe(true)
+    expect((restored.wrapper.get('[aria-label="意图识别演示轨迹"]').element as HTMLSelectElement).value).toBe('evasion')
   })
 })

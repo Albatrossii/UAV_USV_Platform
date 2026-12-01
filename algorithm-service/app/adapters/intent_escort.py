@@ -11,6 +11,7 @@ import numpy as np
 
 from app.adapters.command_escort import CommandEscortAdapter
 from app.intent.enemy_pair import PairIntentRecognizer, RESPONSE_ACTIONS
+from app.navigation.usv_return import NativeReturnPlanner
 from app.vendor.intent_20261117 import GBCSSFLA as source
 
 
@@ -122,12 +123,35 @@ class IntentEscortAdapter(CommandEscortAdapter):
                                        self.intent_settings.get("mode", "manual") == "automatic")
 
     def _place_shore_encounter(self):
-        # Retain the existing safe convoy origin without replacing replay
-        # targets with the ordinary randomly generated encounter positions.
-        positions = [t.position.copy() for t in self.sim.threats]
+        # Keep the convoy origin and place the selected replay in scene water.
         super()._place_shore_encounter()
-        for threat, position in zip(self.sim.threats, positions):
-            threat.position = position
+        if self.config.get("standaloneVirtualSimulation") is True:
+            self._orient_replay_for_scene()
+        for index, threat in enumerate(self.sim.threats):
+            threat.position[:2] = self.sim.replay["enemy"][0, index]
+
+    def _orient_replay_for_scene(self):
+        # Rotate display coordinates together about the convoy start. This
+        # preserves relative distances, speeds, timestamps and raw model input.
+        replay = self.sim.replay
+        water = NativeReturnPlanner(self.config)
+        center = self.native_origin[:2]
+        angles = [0, *(sign * angle for angle in range(5, 180, 5) for sign in (1, -1)), 180]
+        for angle in angles:
+            theta = np.deg2rad(angle)
+            c, s = np.cos(theta), np.sin(theta)
+            rotation = np.array([[c, -s], [s, c]])
+            enemy = (replay["enemy"] - center) @ rotation.T
+            own = (replay["own"] - center) @ rotation.T
+            tracks = [*enemy.transpose(1, 0, 2), own]
+            scene_tracks = [(track * self.scale + self.scene_origin[:2]).tolist() for track in tracks]
+            if not all(water.route_clear(start, end) for track in scene_tracks
+                       for start, end in zip(track, track[1:])):
+                continue
+            replay["enemy"] = enemy + center
+            replay["own"] = own + center
+            return
+        raise ValueError("所选意图回放轨迹无法放入已验证水域，请选择其他演示轨迹")
 
     def preset_definition(self, preset_id, profile):
         if self.sim.observation_status == "OBSERVING" and preset_id not in {0, 30}:

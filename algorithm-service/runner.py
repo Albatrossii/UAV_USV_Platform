@@ -67,6 +67,28 @@ def emit_v1(payload: dict) -> None:
     emit({"protocolVersion": PROTOCOL_VERSION, **payload})
 
 
+def simulation_playback_rate(config: dict) -> float:
+    """Accelerate only an explicitly isolated virtual simulation's wall clock."""
+    if config.get("standaloneVirtualSimulation") is not True:
+        return 1.0
+    rate = config.get("simulationPlaybackRate", 1)
+    if isinstance(rate, bool) or not isinstance(rate, (int, float)) or rate not in (1, 2, 4, 8):
+        raise ValueError("仿真演示速度仅支持 1、2、4、8 倍")
+    return float(rate)
+
+
+def simulation_frame_interval(fps: float, config: dict) -> float:
+    return 1.0 / (max(1.0, fps) * simulation_playback_rate(config))
+
+
+def next_runtime_frame(adapter, config: dict) -> dict:
+    # Keep every physics/model step intact; only the delay between steps changes.
+    frame = _normalize_frame_device_codes(adapter.step().to_dict())
+    if config.get("standaloneVirtualSimulation") is True:
+        frame.setdefault("metrics", {})["simulationPlaybackRate"] = simulation_playback_rate(config)
+    return frame
+
+
 def _is_uuid(value: object) -> bool:
     return isinstance(value, str) and UUID_PATTERN.fullmatch(value) is not None
 
@@ -211,7 +233,7 @@ def v1_main(args: argparse.Namespace, adapter, config: dict) -> int:
     result_cache: dict[str, list[dict]] = {}
     command_bodies: dict[str, str] = {}
     last_frame_sequence = 0
-    frame = _normalize_frame_device_codes(adapter.step().to_dict())
+    frame = next_runtime_frame(adapter, config)
     last_frame_sequence = int(frame.get("sequence", 0))
     adapter.set_mission_active(False)
     capabilities = ["START", "PAUSE", "RESUME", "STOP"]
@@ -224,7 +246,8 @@ def v1_main(args: argparse.Namespace, adapter, config: dict) -> int:
              "capabilities": capabilities,
              "state": state, "stateVersion": state_version})
     emit({"event": "frame", "payload": frame})
-    frame_interval = 1.0 / max(1.0, args.fps)
+    frame_interval = simulation_frame_interval(args.fps, config)
+    minimum_sleep = 0.0 if simulation_playback_rate(config) > 1 else 0.01
     next_heartbeat = time.monotonic()
 
     def protocol_error(error_code: str, detail: str, related_command_id: str | None = None) -> None:
@@ -365,7 +388,7 @@ def v1_main(args: argparse.Namespace, adapter, config: dict) -> int:
         if input_closed.is_set() and commands.empty():
             return 0
         if state == "RUNNING" or (state in {"PREVIEW", "PREPARED"} and getattr(adapter.base, "flight_preparation", False)):
-            frame = _normalize_frame_device_codes(adapter.step().to_dict())
+            frame = next_runtime_frame(adapter, config)
             last_frame_sequence = int(frame.get("sequence", last_frame_sequence))
             emit({"event": "frame", "payload": frame})
             terminal_state = frame.get("terminalStatus")
@@ -383,7 +406,7 @@ def v1_main(args: argparse.Namespace, adapter, config: dict) -> int:
                      "runtimeState": state, "stateVersion": state_version,
                      "lastFrameSequence": last_frame_sequence})
             next_heartbeat = now + 1.0
-        time.sleep(max(0.01, frame_interval - (time.monotonic() - started)))
+        time.sleep(max(minimum_sleep, frame_interval - (time.monotonic() - started)))
     return 0
 
 
@@ -530,9 +553,10 @@ def main() -> int:
     # The UI uses this frame to align Unity's generated scene before START;
     # advancing only after START caused the target and fleet to jump on the
     # first visible mission frame.
-    initial_frame = _normalize_frame_device_codes(adapter.step().to_dict())
+    initial_frame = next_runtime_frame(adapter, config)
     emit({"event": "frame", "payload": initial_frame})
-    frame_interval = 1.0 / max(1.0, args.fps)
+    frame_interval = simulation_frame_interval(args.fps, config)
+    minimum_sleep = 0.0 if simulation_playback_rate(config) > 1 else 0.01
 
     while state not in {"CANCELLED", "STOPPED"}:
         started = time.perf_counter()
@@ -583,13 +607,13 @@ def main() -> int:
             # already disappeared.  Returning also releases vendor resources.
             return 0
         if state in {"RUNNING", "PREVIEW"}:
-            frame = _normalize_frame_device_codes(adapter.step().to_dict())
+            frame = next_runtime_frame(adapter, config)
             emit({"event": "frame", "payload": frame})
             if state == "RUNNING" and frame.get("terminalStatus"):
                 state = str(frame["terminalStatus"])
                 emit({"event": "stateChanged", "runId": args.run_id, "state": state})
         elapsed = time.perf_counter() - started
-        time.sleep(max(0.01, frame_interval - elapsed))
+        time.sleep(max(minimum_sleep, frame_interval - elapsed))
     emit({"event": "runtimeStopped", "runId": args.run_id, "state": state})
     return 0
 

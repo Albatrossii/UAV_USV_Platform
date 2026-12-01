@@ -13,6 +13,7 @@
 
 - [总体架构说明](docs/architecture.md)
 - [GBCSSFLA 与双敌艇轨迹意图识别接入](docs/enemy-intent-integration.md)（算法仿真内启用）
+- [意图识别资料核对与数据说明](docs/intent-dataset-reference.md)（11 月 30 日交付包、五类回放与上海大学数据说明）
 - [HyperQGC 地面站接入与硬件联调](docs/ground-station-integration.md)（页面入口 `/ground-station`）
 - [前后端模块规划](docs/frontend-backend-roadmap.md)
 - [任务管理模块设计](docs/mission-management-design.md)

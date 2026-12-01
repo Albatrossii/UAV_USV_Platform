@@ -10,6 +10,8 @@ from app.intent.enemy_pair import ASSET_ROOT, PairIntentRecognizer
 from app.vendor.intent_20261117 import GBCSSFLA as supplied
 from app.vendor.intent_20261117 import double_45_transformer as model_source
 from runner import build_adapter
+from app.navigation.usv_return import NativeReturnPlanner
+from test_shore_departure import shore_config
 
 
 @pytest.fixture(scope="module")
@@ -138,6 +140,26 @@ def test_model_mode_does_not_silently_accept_single_enemy():
             "algorithmCommandProfile": "escort-20261027", "threatCount": 1,
             "enemyIntent": {"enabled": True},
         })
+
+
+@pytest.mark.parametrize("scenario", ["random", *model_source.DOUBLE_CLASSES])
+def test_standalone_replay_starts_all_targets_in_certified_water(scenario, recognizer):
+    config = shore_config(
+        escortStartAtBerth=True, standaloneVirtualSimulation=True,
+        algorithmCommandProfile="escort-20261027", threatCount=2, previewEnabled=True,
+        enemyIntent={"enabled": True, "mode": "manual", "scenario": scenario},
+    )
+    adapter = build_adapter("ESCORT_GUARD", 1, config)
+    frame = adapter.step()
+    water = NativeReturnPlanner(config)
+    assert len(frame.targets) == 3
+    for target in frame.targets:
+        point = (target.x, target.y)
+        assert water.route_clear(point, point), target.code
+    assert frame.metrics["enemyIntent"]["observedFrames"] == 0
+    session_id, original = recognizer.select_session(scenario, config["seed"])
+    assert adapter.base.session_id == session_id
+    assert adapter.base.input_rows.equals(original)
 
 
 @pytest.mark.parametrize("algorithm,profile", [("GB_SFLA_CS", "escort-20261027"),
