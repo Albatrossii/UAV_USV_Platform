@@ -9,4 +9,5 @@ export interface MapFeature {
   coordinates: MapCoordinate[]
   label?: string
   headingDeg?: number
+  lane?: 'one' | 'two'
 }

@@ -2,9 +2,11 @@ import { defineStore } from 'pinia'
 import { computed, onScopeDispose, ref, shallowRef, watch } from 'vue'
 
 import { usePlatformWaypointStore } from '@/stores/platformWaypoint'
-import type { MapCoordinate } from '@/types/groundStationMap'
 import { parseGroundPlan, serializeGroundPlan } from '@/utils/groundStationPlan'
-import { interpolateRehearsalLeg, prepareWaypointRehearsal, type WaypointRehearsalRoute } from '@/utils/waypointRehearsal'
+import { prepareWaypointRehearsal, type WaypointRehearsalRoute } from '@/utils/waypointRehearsal'
+import { buildWaypointTimeline, calculateWaypointProgress, selectedLegIndex } from '@/utils/waypointRehearsalTimeline'
+
+export type { RehearsalProgress } from '@/utils/waypointRehearsalTimeline'
 
 interface Uploaded {
   readonly phase: 'UPLOADED'
@@ -30,23 +32,9 @@ export type WaypointRehearsalSession = SessionDetails & SessionStatus & {
 
 type SessionSnapshot = WaypointRehearsalSession & { readonly draft: string }
 
-export interface RehearsalProgress {
-  phase: 'READY' | 'ASCENT' | 'WAYPOINT' | 'RETURN' | 'FINISHED' | 'ABORTED'
-  reachedWaypoints: number
-  totalWaypoints: number
-  activeWaypoint: number | null
-  heightM: number
-  distanceM: number
-  point: MapCoordinate
-}
-
 const STORAGE_PREFIX = 'ground-station.rehearsal.v1:'
 const MAX_STORAGE_LENGTH = 4 * 1024 * 1024
 let fallbackId = 0
-
-function selectedLegIndex(route: WaypointRehearsalRoute, id: string) {
-  return route.legs.findIndex(leg => !leg.returning && leg.to.id === id)
-}
 
 function isTimestamp(value: unknown): value is number {
   return typeof value === 'number' && Number.isSafeInteger(value) && value >= 0
@@ -76,82 +64,6 @@ function restoreSnapshot(raw: string): SessionSnapshot {
   throw new Error('Invalid stored rehearsal outcome')
 }
 
-function buildTimeline(session: WaypointRehearsalSession) {
-  const { route } = session
-  const target = session.phase === 'UPLOADED' ? null : session.targetWaypointId
-  const legs = target === null ? route.legs : route.legs.slice(0, selectedLegIndex(route, target) + 1)
-  // Compress long distances for map review while keeping a visible ascent and each leg.
-  const ascentMs = Math.max(750, Math.min(2_500, route.takeoff.altitudeM * 22))
-  const legDurations = legs.map(leg => Math.min(6_000, Math.max(700, 100 * leg.distanceM / route.speedMps)))
-  return {
-    legs,
-    ascentMs,
-    legDurations,
-    durationMs: Math.ceil(ascentMs + legDurations.reduce((total, duration) => total + duration, 0)),
-    totalWaypoints: legs.filter(leg => !leg.returning).length,
-  }
-}
-
-function calculateProgress(
-  session: WaypointRehearsalSession, timeline: ReturnType<typeof buildTimeline>, now: number,
-): RehearsalProgress {
-  const takeoff = session.route.takeoff
-  const baseline: RehearsalProgress = {
-    phase: 'READY',
-    reachedWaypoints: 0,
-    totalWaypoints: timeline.totalWaypoints,
-    activeWaypoint: null,
-    heightM: 0,
-    distanceM: 0,
-    point: { lat: takeoff.lat, lon: takeoff.lon },
-  }
-  if (session.phase === 'UPLOADED') return baseline
-
-  const elapsedMs = session.phase === 'COMPLETED' ? timeline.durationMs
-    : Math.max(0, (session.phase === 'ABORTED' ? session.endedAt : now) - session.startedAt)
-  const aborted = session.phase === 'ABORTED'
-  if (elapsedMs < timeline.ascentMs) {
-    return {
-      ...baseline,
-      phase: aborted ? 'ABORTED' : 'ASCENT',
-      heightM: takeoff.altitudeM * elapsedMs / timeline.ascentMs,
-    }
-  }
-
-  let timeAfterAscent = elapsedMs - timeline.ascentMs
-  let distanceM = 0
-  let reachedWaypoints = 0
-  let destination = takeoff
-  for (const [index, leg] of timeline.legs.entries()) {
-    const duration = timeline.legDurations[index]!
-    if (timeAfterAscent < duration) {
-      const fraction = timeAfterAscent / duration
-      const point = interpolateRehearsalLeg(leg.from, leg.to, fraction)
-      return {
-        ...baseline,
-        phase: aborted ? 'ABORTED' : leg.returning ? 'RETURN' : 'WAYPOINT',
-        reachedWaypoints,
-        activeWaypoint: aborted || leg.returning ? null : reachedWaypoints + 1,
-        heightM: point.altitudeM,
-        distanceM: distanceM + leg.distanceM * fraction,
-        point: { lat: point.lat, lon: point.lon },
-      }
-    }
-    timeAfterAscent -= duration
-    distanceM += leg.distanceM
-    if (!leg.returning) reachedWaypoints += 1
-    destination = leg.to
-  }
-  return {
-    ...baseline,
-    phase: aborted ? 'ABORTED' : 'FINISHED',
-    reachedWaypoints,
-    heightM: destination.altitudeM,
-    distanceM,
-    point: { lat: destination.lat, lon: destination.lon },
-  }
-}
-
 export const useWaypointRehearsalStore = defineStore('waypoint-rehearsal', () => {
   const waypoints = usePlatformWaypointStore()
   const storageKey = computed(() => waypoints.accountName ? STORAGE_PREFIX + waypoints.accountName : null)
@@ -160,10 +72,19 @@ export const useWaypointRehearsalStore = defineStore('waypoint-rehearsal', () =>
   const storageIssue = ref('')
   let timer: ReturnType<typeof setInterval> | undefined
   const session = computed<WaypointRehearsalSession | null>(() => snapshot.value)
-  const timeline = computed(() => session.value ? buildTimeline(session.value) : null)
-  const progress = computed(() => session.value && timeline.value
-    ? calculateProgress(session.value, timeline.value, now.value)
-    : null)
+  const timeline = computed(() => {
+    const active = session.value
+    if (!active) return null
+    return buildWaypointTimeline(active.route, active.phase === 'UPLOADED' ? null : active.targetWaypointId)
+  })
+  const progress = computed(() => {
+    const active = session.value
+    const currentTimeline = timeline.value
+    if (!active || !currentTimeline) return null
+    const elapsed = active.phase === 'UPLOADED' ? null : active.phase === 'COMPLETED' ? currentTimeline.durationMs
+      : (active.phase === 'ABORTED' ? active.endedAt : now.value) - active.startedAt
+    return calculateWaypointProgress(currentTimeline, elapsed, active.phase === 'ABORTED')
+  })
   const draftOutdated = computed(() => {
     if (!snapshot.value) return false
     try {

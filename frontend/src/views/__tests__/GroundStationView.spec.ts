@@ -3,6 +3,7 @@ import { createPinia, disposePinia, setActivePinia, type Pinia } from 'pinia'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { useAuthStore } from '@/stores/auth'
 import { useMonitoringStore } from '@/stores/monitoring'
+import { useMultiWaypointRehearsalStore } from '@/stores/multiWaypointRehearsal'
 import { usePlatformWaypointStore } from '@/stores/platformWaypoint'
 import { useRealtimeStore } from '@/stores/realtime'
 import { groundPlanDistanceM } from '@/utils/groundStationPlan'
@@ -221,6 +222,52 @@ describe('GroundStationView browser planning', () => {
       await button('清除演练').trigger('click')
       expect(view.find('.rehearsal-task').exists()).toBe(false)
       expect(view.get('.rehearsal [role="status"]').text()).toBe('等待上传演练任务')
+    } finally {
+      view.unmount()
+      vi.useRealTimers()
+    }
+  })
+
+  it('edits separate simulated device routes and starts both with independent progress', async () => {
+    vi.useFakeTimers()
+    const view = createView()
+    try {
+      const draft = usePlatformWaypointStore().draft
+      const rehearsal = useMultiWaypointRehearsalStore()
+      rehearsal.drafts.one.items = [{ id: 'start-one', kind: 'takeoff', lat: 31.24995, lon: 121.4, altitudeM: 15 }]
+      rehearsal.drafts.two.items = [{ id: 'start-two', kind: 'takeoff', lat: 31.23, lon: 121.4, altitudeM: 25 }]
+      await view.get('.mode-switch button:nth-child(3)').trigger('click')
+      const actions = () => view.get('.multi-actions').findAll('button')
+      const cards = () => view.findAll('.multi-device')
+
+      await view.get('.station-tools button:nth-child(3)').trigger('click')
+      await view.get('[aria-label="测试地图选点"]').trigger('click')
+      expect(rehearsal.drafts.one.items).toHaveLength(2)
+      expect(rehearsal.drafts.two.items).toHaveLength(1)
+      expect(actions()[0]!.attributes('disabled')).toBeDefined()
+
+      await cards()[1]!.trigger('click')
+      await view.get('.station-tools button:nth-child(3)').trigger('click')
+      await view.get('[aria-label="测试地图选点"]').trigger('click')
+      expect(rehearsal.drafts.one.items).toHaveLength(2)
+      expect(rehearsal.drafts.two.items).toHaveLength(2)
+      expect(draft.items).toHaveLength(0)
+
+      expect(actions()[1]!.attributes('disabled')).toBeDefined()
+      await actions()[0]!.trigger('click')
+      await actions()[1]!.trigger('click')
+      expect(cards().every(card => card.text().includes('模拟起飞中'))).toBe(true)
+      expect(view.findComponent({ name: 'GroundStationMap' }).props('features')).toEqual(expect.arrayContaining([
+        expect.objectContaining({ kind: 'rehearsal', lane: 'one', label: '模拟设备 1' }),
+        expect.objectContaining({ kind: 'rehearsal', lane: 'two', label: '模拟设备 2' }),
+      ]))
+      await vi.advanceTimersByTimeAsync(2_000)
+      expect(cards()[0]!.text()).toContain('已完成')
+      expect(cards()[1]!.text()).toContain('飞向航点 1')
+      expect(view.get('.multi-status').text()).toBe('双机演练进行中')
+
+      await vi.advanceTimersByTimeAsync(8_000)
+      expect(view.get('.multi-status').text()).toBe('两台设备均已完成')
     } finally {
       view.unmount()
       vi.useRealTimers()

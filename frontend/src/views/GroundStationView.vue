@@ -1,12 +1,14 @@
 <script setup lang="ts">
 import { storeToRefs } from 'pinia'
-import { computed, onBeforeUnmount, onMounted, provide, ref, watch } from 'vue'
-import { ArrowDown, ArrowUp, Crosshair, Flag, FolderOpen, LocateFixed, MapPin, MousePointer2, PlaneTakeoff, Radar, Route, ScanLine, Shield, Trash2 } from '@lucide/vue'
+import { computed, nextTick, onBeforeUnmount, onMounted, provide, ref, watch } from 'vue'
+import { ArrowDown, ArrowUp, Crosshair, Flag, FolderOpen, LocateFixed, MapPin, MousePointer2, PlaneTakeoff, Radar, Route, ScanLine, Shield, Trash2, Waypoints } from '@lucide/vue'
 import ConsoleLayout from '@/components/layout/ConsoleLayout.vue'
 import GroundStationFlight from '@/components/groundstation/GroundStationFlight.vue'
 import GroundStationMap from '@/components/groundstation/GroundStationMap.vue'
+import GroundStationMultiRehearsal from '@/components/groundstation/GroundStationMultiRehearsal.vue'
 import GroundStationWaypointRehearsal from '@/components/groundstation/GroundStationWaypointRehearsal.vue'
 import { groundStationVehicleKey, useGroundStationVehicle } from '@/composables/useGroundStationVehicle'
+import { multiSlots, multiWaypointSlots, useMultiWaypointRehearsalStore, type MultiWaypointSlot } from '@/stores/multiWaypointRehearsal'
 import { normalizePlatformDeviceCode, usePlatformWaypointStore } from '@/stores/platformWaypoint'
 import { useWaypointRehearsalStore } from '@/stores/waypointRehearsal'
 import type { MapCoordinate, MapFeature } from '@/types/groundStationMap'
@@ -27,22 +29,34 @@ import {
 type PlannerTool = 'pan' | PlanItem['kind'] | 'fence' | 'rally' | 'survey'
 type Panel = 'items' | 'fence' | 'rally'
 type NumericField = 'lat' | 'lon' | 'altitudeM'
+type StationMode = 'plan' | 'flight' | 'multi'
 
 const PLAN_FILE_LIMIT = 2 * 1024 * 1024
 const MAX_POINTS = 500
 const MAX_MAP_LATITUDE = 85.05112878
 const waypointStore = usePlatformWaypointStore()
-const { draft: plan, accountName, draftReadFailed, draftSaveFailed } = storeToRefs(waypointStore)
+const { draft: singleDraft, accountName, draftReadFailed, draftSaveFailed } = storeToRefs(waypointStore)
 const vehicle = useGroundStationVehicle()
 provide(groundStationVehicleKey, vehicle)
 const { devices, selectedDeviceCode, position: flightPosition } = vehicle
-const mode = ref<'plan' | 'flight'>('plan')
+const mode = ref<StationMode>('plan')
+const multi = useMultiWaypointRehearsalStore()
+const multiSlot = ref<MultiWaypointSlot>('one')
+const planning = computed(() => mode.value !== 'flight')
+const plan = computed<GroundPlan>({
+  get: () => mode.value === 'multi' ? multi.drafts[multiSlot.value] : singleDraft.value,
+  set: (next) => {
+    if (mode.value === 'multi') multi.drafts[multiSlot.value] = next
+    else singleDraft.value = next
+  },
+})
 const tool = ref<PlannerTool>('pan')
 const surveyCorner = ref<MapCoordinate | null>(null)
 const surveySpacingM = ref(50)
 const panel = ref<Panel>('items')
 const selection = ref<string | null>(null)
 const mapCenter = ref<MapCoordinate | null>(null)
+const mapView = ref<InstanceType<typeof GroundStationMap> | null>(null)
 const flightMissionPreview = ref<MapFeature[]>([])
 const rehearsal = useWaypointRehearsalStore()
 const confirmedRoute = computed<MapFeature[]>(() => {
@@ -117,6 +131,36 @@ const hasSelectedDevice = computed(() =>
   devices.value.some(device => normalizePlatformDeviceCode(device.code) === selectedDeviceCode.value),
 )
 
+function displayPointId(id: string) {
+  return mode.value === 'multi' ? `${multiSlot.value}:${id}` : id
+}
+
+const selectedFeatureId = computed(() => selection.value ? displayPointId(selection.value) : null)
+const multiFeatures = computed<MapFeature[]>(() => multiSlots.flatMap((lane) => {
+  const features: MapFeature[] = []
+  if (lane !== multiSlot.value) {
+    const draft = multi.drafts[lane]
+    const points = draft.items.filter(point => point.kind !== 'roi')
+    const launch = points[0]
+    if (draft.returnToLaunch && launch && points.length > 1) points.push(launch)
+    if (points.length) features.push({
+      id: `multi-draft-${lane}`, kind: 'route', lane, coordinates: points,
+      label: points.length === 1 ? multiWaypointSlots[lane].label : undefined,
+    })
+  }
+  const route = multi.session?.routes[lane]
+  if (route && multi.draftOutdated) features.push({
+    id: `multi-confirmed-${lane}`, kind: 'rehearsal', lane,
+    coordinates: [route.takeoff, ...route.legs.map(leg => leg.to)],
+  })
+  const progress = multi.progress[lane]
+  if (progress) features.push({
+    id: `multi-aircraft-${lane}`, kind: 'rehearsal', lane,
+    coordinates: [progress.point], label: multiWaypointSlots[lane].label,
+  })
+  return features
+}))
+
 const mapFeatures = computed<MapFeature[]>(() => {
   const fix = flightPosition.value
   const marker: MapFeature[] = fix ? [
@@ -132,19 +176,24 @@ const mapFeatures = computed<MapFeature[]>(() => {
   }
 
   const stationPlan = plan.value
+  const lane = mode.value === 'multi' ? multiSlot.value : undefined
   const route = [...routePoints.value]
   const start = route[0]
   if (stationPlan.returnToLaunch && start && route.length > 1) route.push(start)
-  return [
-    ...(route.length > 1 ? [{ id: 'planned-route', kind: 'route' as const, coordinates: route }] : []),
+  const editableFeatures: MapFeature[] = [
+    ...(route.length > 1 ? [{ id: 'planned-route', kind: 'route' as const, coordinates: route, lane }] : []),
     ...(stationPlan.fence.length > 1 ? [{ id: 'planned-fence', kind: 'fence' as const, coordinates: stationPlan.fence }] : []),
     ...(surveyCorner.value ? [{ id: 'survey-corner', kind: 'roi' as const, coordinates: [surveyCorner.value], label: '区域角点' }] : []),
     ...stationPlan.items.map((item, index): MapFeature => ({
-      id: item.id, kind: item.kind === 'roi' ? 'roi' : 'route', coordinates: [item],
+      id: displayPointId(item.id), kind: item.kind === 'roi' ? 'roi' : 'route', coordinates: [item], lane,
       label: item.kind === 'takeoff' ? '起' : item.kind === 'roi' ? '兴趣点' : String(index + 1),
     })),
-    ...stationPlan.fence.map((point, index): MapFeature => ({ id: point.id, kind: 'fence', coordinates: [point], label: `F${index + 1}` })),
-    ...stationPlan.rally.map((point, index): MapFeature => ({ id: point.id, kind: 'rally', coordinates: [point], label: `R${index + 1}` })),
+    ...stationPlan.fence.map((point, index): MapFeature => ({ id: displayPointId(point.id), kind: 'fence', coordinates: [point], label: `F${index + 1}` })),
+    ...stationPlan.rally.map((point, index): MapFeature => ({ id: displayPointId(point.id), kind: 'rally', coordinates: [point], label: `R${index + 1}` })),
+  ]
+  if (mode.value === 'multi') return [...editableFeatures, ...multiFeatures.value]
+  return [
+    ...editableFeatures,
     ...marker,
     ...confirmedRoute.value,
     ...(rehearsal.progress ? [{
@@ -165,6 +214,7 @@ watch(accountName, () => {
   ++fileReadVersion
   undoPlan.value = null
   selection.value = null
+  multiSlot.value = 'one'
   mapCenter.value = mode.value === 'plan' ? rehearsal.progress?.point ?? null : null
   if (draftReadFailed.value) {
     setFeedback('本机草稿未能读取。仍可新建任务或导入文件。', true)
@@ -173,12 +223,29 @@ watch(accountName, () => {
   }
 }, { immediate: true, flush: 'sync' })
 
-function showMode(next: 'plan' | 'flight') {
+function showMode(next: StationMode) {
+  if (mode.value === next) return
+  if (next !== 'plan') mapView.value?.showPlanningMap?.()
+  ++fileReadVersion
+  undoPlan.value = null
   mode.value = next
-  tool.value = 'pan'
-  surveyCorner.value = null
+  showPanel('items')
+  setFeedback('')
   mapCenter.value = next === 'plan' ? rehearsal.progress?.point ?? null : null
   flightMissionPreview.value = []
+}
+
+function selectMultiSlot(slot: MultiWaypointSlot) {
+  if (multiSlot.value === slot) return
+  multiSlot.value = slot
+  undoPlan.value = null
+  showPanel('items')
+  setFeedback('')
+}
+
+async function fitMultiMap() {
+  await nextTick()
+  mapView.value?.fitFeatures?.()
 }
 
 function showPanel(next: Panel) {
@@ -189,6 +256,7 @@ function showPanel(next: Panel) {
 }
 
 function chooseTool(next: PlannerTool) {
+  if (next !== 'pan') mapView.value?.showPlanningMap?.()
   tool.value = next
   surveyCorner.value = null
   if (next !== 'pan') panel.value = next === 'fence' || next === 'rally' ? next : 'items'
@@ -202,7 +270,7 @@ function chooseTool(next: PlannerTool) {
 
 function placePoint(coordinates: MapCoordinate) {
   const kind = tool.value
-  if (mode.value !== 'plan' || kind === 'pan') return
+  if (!planning.value || kind === 'pan') return
   if (kind === 'survey') {
     placeSurveyCorner(coordinates)
     return
@@ -271,11 +339,11 @@ function updateSurveySpacing(event: Event) {
 }
 
 function selectMapFeature(id: string) {
-  if (mode.value !== 'plan') return
-  const group = tabs.find(({ id: tab }) => plan.value[tab].some((point) => point.id === id))
+  if (!planning.value) return
+  const group = tabs.find(({ id: tab }) => plan.value[tab].some((point) => displayPointId(point.id) === id))
   if (!group) return
   panel.value = group.id
-  selection.value = id
+  selection.value = plan.value[group.id].find(point => displayPointId(point.id) === id)?.id ?? null
 }
 
 function selectPoint(point: PlanPoint) {
@@ -493,6 +561,7 @@ onBeforeUnmount(() => {
         <nav class="mode-switch" aria-label="地面站视图">
           <button type="button" :aria-pressed="mode === 'plan'" @click="showMode('plan')"><Route :size="15" />航点规划</button>
           <button type="button" :aria-pressed="mode === 'flight'" @click="showMode('flight')"><Radar :size="15" />飞行监控</button>
+          <button type="button" :aria-pressed="mode === 'multi'" @click="showMode('multi')"><Waypoints :size="15" />多机任务</button>
         </nav>
         <div class="header-file" v-if="mode === 'plan'">
           <span class="save-status" :class="{ 'save-error': saveIssue }">{{ saveIssue ? '草稿未保存，请导出' : '本机草稿' }}</span>
@@ -510,19 +579,21 @@ onBeforeUnmount(() => {
       </header>
 
       <div class="station-body" :class="{ 'flight-mode': mode === 'flight' }">
-        <aside v-if="mode === 'plan'" class="station-tools" aria-label="规划工具">
+        <aside v-if="planning" class="station-tools" aria-label="规划工具">
           <button v-for="entry in tools" :key="entry.id" type="button" :aria-pressed="tool === entry.id" @click="chooseTool(entry.id)">
             <component :is="entry.icon" :size="21" aria-hidden="true" />
             <span>{{ entry.label }}</span>
           </button>
         </aside>
 
-        <div class="map-column" :class="{ 'with-profile': mode === 'plan' }">
+        <div class="map-column" :class="{ 'with-profile': planning }">
           <GroundStationMap
-            :features="mapFeatures" :tool="mode === 'plan' ? (tool === 'survey' ? 'waypoint' : tool) : 'pan'" :center="mapCenter" :selected-id="selection"
+            ref="mapView"
+            default-satellite
+            :features="mapFeatures" :tool="planning ? (tool === 'survey' ? 'waypoint' : tool) : 'pan'" :center="mapCenter" :selected-id="selectedFeatureId"
             @place="placePoint" @select="selectMapFeature"
           />
-          <section v-if="mode === 'plan'" class="profile" aria-label="规划高度剖面">
+          <section v-if="planning" class="profile" aria-label="规划高度剖面">
             <div class="profile-heading">
               <h2>高度剖面</h2>
               <span>{{ planSummary.waypointCount }} 个航线点</span>
@@ -539,14 +610,20 @@ onBeforeUnmount(() => {
           </section>
         </div>
 
-        <aside v-if="mode === 'plan'" class="station-inspector" aria-label="任务编辑">
+        <aside v-if="planning" class="station-inspector" aria-label="任务编辑">
           <nav class="inspector-tabs" aria-label="规划图层">
             <button v-for="tab in tabs" :key="tab.id" type="button" :aria-pressed="panel === tab.id" @click="showPanel(tab.id)">{{ tab.label }}</button>
           </nav>
           <div class="inspector-content">
+            <GroundStationMultiRehearsal v-if="mode === 'multi'" :selected-slot="multiSlot"
+              @select-slot="selectMultiSlot" @started="fitMultiMap" />
             <div v-if="panel === 'items'" class="plan-settings">
-              <h2>航点规划</h2>
-              <div class="planner-vehicle">
+              <div v-if="mode === 'multi'" class="multi-plan-heading">
+                <h2>{{ multiWaypointSlots[multiSlot].label }}航点</h2>
+                <button type="button" @click="newPlan">新建此任务</button>
+              </div>
+              <h2 v-else>航点规划</h2>
+              <div v-if="mode === 'plan'" class="planner-vehicle">
                 <label class="settings-line">
                   <span>当前设备</span>
                   <select v-model="selectedDeviceCode" aria-label="航点规划当前设备">
@@ -620,7 +697,7 @@ onBeforeUnmount(() => {
               <span>{{ planFeedback }}</span>
               <button v-if="undoPlan" type="button" @click="restorePlan">恢复上一份</button>
             </div>
-            <GroundStationWaypointRehearsal v-if="panel === 'items'" :plan="plan" :selected-id="selection"
+            <GroundStationWaypointRehearsal v-if="mode === 'plan' && panel === 'items'" :plan="plan" :selected-id="selection"
               @center="centerMap" />
           </div>
         </aside>
@@ -677,6 +754,17 @@ onBeforeUnmount(() => {
 .station button:disabled { cursor: default; opacity: .36; }
 .station-header { display: grid; grid-template-columns: 1fr auto 1fr; gap: 15px; align-items: center; padding: 0 14px; border-bottom: 1px solid var(--line); background: #262b30; }
 .station-identity, .header-file, .mode-switch, .mode-switch button, .file-menu summary { display: flex; align-items: center; gap: 9px; white-space: nowrap; }
+.multi-plan-heading { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
+.multi-plan-heading button {
+  padding: 5px 8px;
+  border: 1px solid var(--line);
+  border-radius: 4px;
+  background: #20252b;
+  color: #dee6ec;
+  font: inherit;
+  font-size: 12px;
+  cursor: pointer;
+}
 .station-identity h1 { margin: 0; font-size: 17px; font-weight: 700; }
 .station-icon { color: var(--action); display: grid; place-items: center; }
 .mode-switch { gap: 3px; border: 1px solid var(--line); background: #181b1f; padding: 3px; border-radius: 5px; }

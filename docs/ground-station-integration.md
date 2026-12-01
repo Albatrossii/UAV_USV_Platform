@@ -9,12 +9,33 @@
 | 任务规划 | 地图点选起飞点、航点、兴趣点，绘制多边形围栏，添加集结点，生成矩形往返航线。起飞点和航点支持高度及水平航段距离 | 草稿按登录账号保存在当前浏览器 |
 | 航线预览 | 点位间预计距离、按设定巡航速度估算时间、相对高度预览、返回航线起点 | 计算用于本地规划，实际地形与飞行耗时需要现场确认 |
 | 航点演练 | 校验任务后上传至本机演练，确认后模拟起飞。地面站和系统总览共用任务编号、执行进度和结果 | 同一标签页及登录账号内共享状态，刷新可恢复 |
+| 多机任务 | 分别编排两台模拟设备的任务，确认两份任务后同时开始，每台分别显示航点进度和结果 | 草稿按登录账号保存，演练状态可在同一标签页刷新恢复 |
 | 任务文件 | 导入和导出平台 `.ground-plan.json`，导入和导出兼容子集的 QGroundControl `.plan` | 兼容直线航点、起飞、兴趣点、单个包含型多边形围栏及集结点，遇到不兼容的数据会提示 |
 | 飞控任务回读 | 按类型读取设备已保存的航线、围栏和集结点。地图预览可定位点，并可导出 MAVLink 原始项 | 管理员、已启用的适配器和经配置验证的 MAVLink 2 设备端点 |
 | 飞行监控 | 展示平台设备、定位、轨迹和运行时控制记录。已配置的视频源可查看画面 | 平台监测与实时链路可用；所选设备视频与飞控回读需要适配器映射 |
 | 平台云台 | 在飞行监控中切换平台独立光电源，查看更新的 JPEG 画面。适配器开放时可按住方向操作、松开停止或回中 | 视频与控制是两条独立链路。控制还要求管理员、控制开关和适配器指令白名单 |
 
-默认底图为随项目交付的离线卫星概览，来源为 [NASA Earth Observatory · Blue Marble](https://science.nasa.gov/earth/earth-observatory/blue-marble-next-generation/base-topography-bathymetry/)，由 5400×2700 全球影像重投影至 Web Mercator。原影像分辨率约 8 km，近距规划可切换在线详细底图并核对精度。
+### 离线高清底图
+
+地面站支持使用本机离线地图包，在覆盖区内按包内原始缩放层级显示。应选择带有工作区域原始清晰度的卫星影像；需要在卫星图上同时看街道名称时，使用带道路注记的混合影像。验收时可在包内最高层级检查实际街道、建筑轮廓和图像署名。
+
+从底图菜单选择「全球卫星概览」时，NASA Blue Marble 影像按比例铺满地图区域。宽屏视野可上下拖动以查看边缘地区。全球影像和另行安装的离线包均从平台同源读取本地文件，断开外网后仍可使用。[NASA Blue Marble](https://science.nasa.gov/earth/earth-observatory/blue-marble-next-generation/base-topography-bathymetry/)
+
+原软件的「离线地图」支持按区域与层级保存瓦片并导出 `.qgctiledb`。当前找到的本机缓存只有 Z2–Z7 概览瓦片。街道级显示需要更高原生层级的地图包。可使用原软件导出的兼容包，或经授权的 Web Mercator 栅格 `.mbtiles`。影像授权范围和署名按供应方要求执行。[QGroundControl 离线地图](https://docs.qgroundcontrol.com/Stable_V4.3/zh/qgc-user-guide/settings_view/offline_maps.html) [MBTiles 规范](https://github.com/mapbox/mbtiles-spec/blob/master/1.3/spec.md) [Microsoft 地图内容条款](https://www.microsoft.com/en-us/servicesagreement)
+
+在仓库根目录执行检查或导入，示例路径、名称和署名替换为实际地图包的信息：
+
+```powershell
+python scripts/import-offline-ground-map.py "F:\Maps\area.qgctiledb" --inspect --provider "Bing Hybrid"
+python scripts/import-offline-ground-map.py "F:\Maps\area.qgctiledb" --provider "Bing Hybrid" --kind hybrid --name "本地卫星地图" --attribution "影像提供方要求的署名"
+python scripts/import-offline-ground-map.py "F:\Maps\area.mbtiles" --kind satellite --attribution "影像提供方要求的署名"
+```
+
+QGC 包可选择 `Bing Hybrid`（`hybrid`）、`Bing Satellite`（`satellite`）或 `Bing Road`（`street`）。省略检查命令的 `--provider` 可查看包内图源。检查结果中的 `tilesByZoom` 是原有瓦片数，最高层级的外接范围可能包含缺瓦片的区域。[Bing Maps 瓦片投影说明](https://learn.microsoft.com/en-us/bingmaps/articles/bing-maps-tile-system/)
+
+导入会将原始影像及清单放到 `frontend/public/ground-station/offline-map/`。开发环境刷新地面站即可读取，已有构建需要重新构建前端，或在前端静态服务目录部署同样的 `ground-station/offline-map/`。地图包数据默认留在本机，Git 忽略该目录。应在具备地图包授权的内网或本机部署中提供这些文件。
+
+联网打开地面站时，主地图默认使用高德官方网页嵌入显示重庆南岸卫星实景，双击地图可放大。点击「切换规划地图」或选用航点工具可进入坐标地图。通过左上角底图菜单可再次选择卫星实景或全球卫星概览。菜单仅在安装有效离线包时显示对应的区域图层。[高德嵌入地图视野](https://lbs.amap.com/api/uri-api/guide/embedded-map/map-view)
 
 在线街道图层默认从 OpenStreetMap 按当前视野请求。有内部底图服务时，通过 `VITE_GROUND_STATION_XYZ_TILES` 设置 `{z}/{x}/{y}` 模板，通过 `VITE_GROUND_STATION_XYZ_ATTRIBUTION` 标注来源，然后重启或重新构建前端。[OpenStreetMap 瓦片使用政策](https://operations.osmfoundation.org/policies/tiles/)
 
@@ -26,6 +47,14 @@
 2. 点击「上传到演练」并核对接收状态与演练编号。重复上传同一份已接收的草稿会沿用编号。可模拟飞完全程，也可在选中的航点结束。
 3. 在演练途中切换至系统总览或刷新当前标签页，核对编号、当前阶段和已到达航点数。返回地面站后可中止，页面会保留最后的位置、距离、进度和结果。
 4. 修改草稿后，已确认的任务版本仍保留，本次执行继续采用原版本。新任务需要重新上传。演练状态按当前账号保存在本标签页，草稿继续按账号保存在浏览器。
+
+### 多机任务演练
+
+1. 在地面站顶部打开「多机任务」，点击第一台模拟设备的卡片，在地图上设置起飞点、航点和高度。再切换第二张卡片编辑另一条航线。两条航线在地图上以青色和紫色显示。
+2. 两份任务通过检查后，点击「确认两份任务」，再点击「同时开始演练」。两台模拟设备使用相同的开始时间，各自计算航点到达和完成进度。
+3. 可以在地面站切换视图或刷新当前标签页后继续查看。演练中修改草稿会保留本次确认的航线，下次开始需要重新确认。中止时已完成的设备保留完成结果。
+
+多机任务只在浏览器内演练。真实设备的遥测和任务回读仍在「飞行监控」区域。
 
 ### 飞控回读联调
 

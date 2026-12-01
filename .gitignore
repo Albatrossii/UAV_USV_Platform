@@ -8,6 +8,9 @@ backend/src/main/resources/application-local.local-backup.yml
 
 frontend/node_modules/
 frontend/dist/
+# Installed offline map data stays with the local deployment.
+frontend/public/ground-station/offline-map/
+frontend/public/ground-station/.offline-map-*/
 
 node_modules/
 npm-debug.log*
