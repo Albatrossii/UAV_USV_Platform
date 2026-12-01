@@ -223,6 +223,7 @@ const sceneLocked = computed(() => (
   || state.mission === 'PAUSED'
 ))
 const commandTargetCount = ref(restoredRuntime?.currentAlgorithmFrame?.metrics?.threatCount === 1 ? 1 : 2)
+const forwardScoutEnabled = ref((restoredRuntime?.currentAlgorithmFrame?.metrics?.forwardScout as Record<string, unknown> | undefined)?.enabled === true)
 const restoredEnemyIntent = restoredRuntime?.currentAlgorithmFrame?.metrics?.enemyIntent as Record<string, unknown> | undefined
 const intentPreferenceKey = `virtual-fleet.enemy-intent.v1:${runtimeRecoveryUser}`
 function loadIntentPreference(): EnemyIntentConfig | null {
@@ -246,13 +247,26 @@ const enemyIntentConfig = ref<EnemyIntentConfig>((restoredIntentLocked ? null : 
   mode: restoredEnemyIntent?.mode === 'automatic' ? 'automatic' : 'manual',
   scenario: String(restoredEnemyIntent?.scenario ?? 'random'),
 })
+if (forwardScoutEnabled.value) {
+  enemyIntentConfig.value = { ...enemyIntentConfig.value, enabled: false }
+  commandTargetCount.value = 1
+}
 watch(enemyIntentConfig, config => {
   if (!runtimeRecoveryUser || authStore.user?.username !== runtimeRecoveryUser) return
   try { localStorage.setItem(intentPreferenceKey, JSON.stringify(config)) } catch { /* best-effort */ }
 }, { flush: 'sync' })
 watch(() => enemyIntentConfig.value.enabled, enabled => {
-  if (enabled) commandTargetCount.value = 2
-})
+  if (enabled) {
+    forwardScoutEnabled.value = false
+    commandTargetCount.value = 2
+  }
+}, { flush: 'sync' })
+watch(forwardScoutEnabled, enabled => {
+  if (enabled) {
+    enemyIntentConfig.value = { ...enemyIntentConfig.value, enabled: false }
+    commandTargetCount.value = 1
+  }
+}, { flush: 'sync' })
 const scenarioPlan = computed(() => {
   const plan = deriveAdaptiveScenarioPlan(state.uavCount, state.usvCount)
   return isEscortAlgorithm.value
@@ -302,6 +316,23 @@ const algorithmMissionPhase = computed(() => String(
   || (state.mission === 'RUNNING' ? 'TRANSIT' : 'READY'),
 ).toUpperCase())
 const missionMetrics = computed(() => currentAlgorithmFrame.value?.metrics ?? {})
+const forwardScoutMetrics = computed(() => (missionMetrics.value.forwardScout ?? {}) as Record<string, unknown>)
+function sceneTargetAlias(targetCode: string) {
+  const targetNumber = Number(targetCode.match(/^THREAT-(\d+)$/)?.[1])
+  if (!Number.isInteger(targetNumber) || targetNumber < 1) return ''
+  const sceneCode = `TARGET-${String(scenarioPlan.value.protectedCount + targetNumber).padStart(3, '0')}`
+  return initialScenarioPoses.value.some(pose => pose.deviceType === 'TARGET' && pose.deviceCode === sceneCode)
+    ? sceneCode : ''
+}
+const forwardScoutSceneTargetAlias = computed(() => sceneTargetAlias(String(forwardScoutMetrics.value.targetCode ?? '')))
+function adaptScenarioFrame(frame: AlgorithmRuntimeFrame, previous: VirtualPoseStateMap) {
+  const targetCode = String((frame.metrics?.forwardScout as Record<string, unknown> | undefined)?.targetCode ?? '')
+  const alias = sceneTargetAlias(targetCode)
+  return adaptVirtualAlgorithmFrame(frame, previous, {
+    fleetOrigin: fleetOriginEnu,
+    ...(targetCode && alias ? { targetCodeAliases: { [targetCode]: alias } } : {}),
+  })
+}
 const restoredPlaybackRate = Number(restoredRuntime?.currentAlgorithmFrame?.metrics?.simulationPlaybackRate)
 const simulationPlaybackRate = ref([1, 2, 4, 8].includes(restoredPlaybackRate) ? restoredPlaybackRate : 2)
 watch(currentAlgorithmFrame, frame => {
@@ -775,6 +806,16 @@ function finishSceneRecovery() {
 
 function restoreLatestPose() {
   if (latestPoseBatch) {
+    const targetCode = String((currentAlgorithmFrame.value?.metrics?.forwardScout as Record<string, unknown> | undefined)?.targetCode ?? '')
+    const alias = sceneTargetAlias(targetCode)
+    if (alias && Array.isArray(latestPoseBatch.targets)) {
+      latestPoseBatch = {
+        ...latestPoseBatch,
+        targets: latestPoseBatch.targets.map((pose: { deviceCode?: string }) => (
+          pose.deviceCode === targetCode ? { ...pose, deviceCode: alias } : pose
+        )),
+      }
+    }
     recoveryPoseSequence = Number(latestPoseBatch.sequence)
     unityPanel.value?.postToUnity('applyPoseBatch', latestPoseBatch)
   } else {
@@ -795,7 +836,7 @@ function restoreAuthoritativeTerminalSnapshot() {
   // A finished process may disappear from the backend while its final frame
   // remains valid. Restore only that exact run's authoritative final picture;
   // this does not make the expired runtime controllable or prepared again.
-  latestPoseBatch = { ...adaptVirtualAlgorithmFrame(frame, new Map(), { fleetOrigin: fleetOriginEnu }).payload }
+  latestPoseBatch = { ...adaptScenarioFrame(frame, new Map()).payload }
   algorithmPrepared.value = false
   addLog(`终态只读画面恢复：${state.mission} runId=${state.runId} sequence=${frame.sequence}`)
   return true
@@ -842,7 +883,7 @@ async function onUnityReady() {
         if (frame?.runId === state.runId && frame.sequence > 0) {
           // Also recover snapshots written by older clients that discarded
           // the pose batch while retaining the same run's algorithm frame.
-          latestPoseBatch = { ...adaptVirtualAlgorithmFrame(frame, new Map(), { fleetOrigin: fleetOriginEnu }).payload }
+          latestPoseBatch = { ...adaptScenarioFrame(frame, new Map()).payload }
         }
       }
       addLog(`algorithm runtime recovered: ${runtimeState} runId=${state.runId}`)
@@ -1119,6 +1160,7 @@ async function generateScenario() {
   // including when restoring settings from an older session.
   if (isEscortAlgorithm.value) state.uavCount = state.usvCount = 3
   if (isEscortAlgorithm.value && enemyIntentConfig.value.enabled) commandTargetCount.value = 2
+  if (isEscortAlgorithm.value && forwardScoutEnabled.value) commandTargetCount.value = 1
   if (state.uavCount > 3 || state.usvCount > 3) {
     missionActionMessage.value = '原场景提供 3 个停机坪和 3 个岸边泊位；岸边出发模式下，无人机和无人艇数量各不得超过 3 台。'
     return
@@ -1184,11 +1226,7 @@ async function generateScenario() {
         .filter(frame => frame.sequence > 0)
         .sort((left, right) => left.sequence - right.sequence)[0]
       if (!firstFrame) throw new Error('算法未返回初始帧')
-      const adapted = adaptVirtualAlgorithmFrame(
-        firstFrame,
-        new Map(),
-        { fleetOrigin: fleetOriginEnu },
-      )
+      const adapted = adaptScenarioFrame(firstFrame, new Map())
       plannedScenarioPoses.value = [
         ...adapted.payload.vehicles.map(pose => ({ ...pose, deviceType: pose.deviceType ?? 'UAV' })),
         ...adapted.payload.targets.map(pose => ({ ...pose, deviceType: 'TARGET' as const })),
@@ -1249,6 +1287,7 @@ function buildAlgorithmPrepareConfig(initialPoses: ScenarioInitialPose[]) {
     algorithmCommandProfile: isEscortAlgorithm.value ? 'escort-20261027' : undefined,
     enemyIntent: isEscortAlgorithm.value && enemyIntentConfig.value.enabled
       ? { ...enemyIntentConfig.value } : undefined,
+    forwardScout: isEscortAlgorithm.value && forwardScoutEnabled.value,
     singleDeviceControlEnabled: isSingleDeviceAlgorithm.value,
     startFromShore: true,
     escortStartAtBerth: isEscortAlgorithm.value,
@@ -1344,12 +1383,12 @@ function handleEscortKey(event: KeyboardEvent) {
   const target = event.target as HTMLElement | null
   if (!props.active || !isEscortAlgorithm.value || event.repeat || event.ctrlKey || event.metaKey || event.altKey
     || target?.closest('input, textarea, select, [contenteditable="true"]')) return
-  if (event.key.toLowerCase() === 'h' && !missionActionDisabled.value && !flightCommandBusy.value) { event.preventDefault(); void startMission() }
+  if (event.key.toLowerCase() === 'h' && !forwardScoutEnabled.value && !missionActionDisabled.value && !flightCommandBusy.value) { event.preventDefault(); void startMission() }
 }
 function handleEscortFrameKey(event: MessageEvent) {
   if (event.origin !== window.location.origin || event.data?.type !== 'escortHotkey') return
   const frame = document.querySelector<HTMLIFrameElement>('iframe[src*="/unity-virtual-fleet/index.html"]')
-  if (event.source !== frame?.contentWindow || !props.active || !isEscortAlgorithm.value || missionActionDisabled.value || flightCommandBusy.value) return
+  if (event.source !== frame?.contentWindow || !props.active || !isEscortAlgorithm.value || forwardScoutEnabled.value || missionActionDisabled.value || flightCommandBusy.value) return
   void startMission()
 }
 
@@ -1520,11 +1559,7 @@ async function applyAlgorithmFrame(
   force = false,
 ) {
   if (!force && frame.sequence <= state.sequence) return
-  const adapted = adaptVirtualAlgorithmFrame(
-    frame,
-    previousAlgorithmPoses,
-    { fleetOrigin: fleetOriginEnu },
-  )
+  const adapted = adaptScenarioFrame(frame, previousAlgorithmPoses)
   previousAlgorithmPoses = adapted.nextState
   currentAlgorithmFrame.value = frame
   consumeTacticalEvents(frame)
@@ -1587,11 +1622,7 @@ async function synchronizeInitialAlgorithmFrame(): Promise<boolean> {
     }
 
     await applyAlgorithmFrame(firstFrame, true)
-    const targetPose = adaptVirtualAlgorithmFrame(
-      firstFrame,
-      new Map(),
-      { fleetOrigin: fleetOriginEnu },
-    ).payload.targets[0]
+    const targetPose = adaptScenarioFrame(firstFrame, new Map()).payload.targets[0]
     addLog(
       `latest preview pose synchronized before missionStart`
       + (targetPose
@@ -1987,6 +2018,21 @@ watch((): WorkspaceHeaderState => ({
 
             <EnemyIntentPanel v-if="isEscortAlgorithm" v-model="enemyIntentConfig"
               :metrics="missionMetrics" :locked="sceneLocked || scenarioLoading" />
+            <details v-if="isEscortAlgorithm" class="vf-forward-scout task-console-section" open>
+              <summary>单 UAV 前方探索 <small>发现后单 USV 追击</small></summary>
+              <div class="vf-forward-scout-body">
+                <label><input v-model="forwardScoutEnabled" type="checkbox" :disabled="sceneLocked || scenarioLoading" @change="generateScenario">启用前方探索场景</label>
+                <p>生成场景后点击“前方探索”：先编队护航，就位约 3 秒后派一架 UAV 搜索；本机发现目标后，最近的一艘 USV 追击。</p>
+                <p v-if="forwardScoutMetrics.enabled" role="status">
+                  {{ forwardScoutMetrics.message }}
+                </p>
+                <p v-if="forwardScoutMetrics.uavCode" class="vf-forward-scout-ids">
+                  侦察无人机 <strong>{{ forwardScoutMetrics.uavCode }}</strong>
+                  <template v-if="forwardScoutMetrics.targetCode"> · 静止目标 <strong>{{ forwardScoutMetrics.targetCode }}</strong>（画面中的黑色敌船<span v-if="forwardScoutSceneTargetAlias">，画面标注 {{ forwardScoutSceneTargetAlias }}</span>）</template>
+                  <template v-if="forwardScoutMetrics.usvCode"> · 追击无人艇 <strong>{{ forwardScoutMetrics.usvCode }}</strong></template>
+                </p>
+              </div>
+            </details>
             <details class="vf-voice-config vf-scenario-config task-console-section">
               <summary>
                 <span class="task-console-section-title"><AudioLines :size="16" />语音控制</span>
@@ -2020,7 +2066,7 @@ watch((): WorkspaceHeaderState => ({
                 </label>
                 <p class="vf-description">{{ algorithmDescription }}</p>
                 <label v-if="isEscortAlgorithm">敌船数量
-                  <select v-model.number="commandTargetCount" :disabled="sceneLocked || enemyIntentConfig.enabled"><option :value="1">1 艘</option><option :value="2">2 艘</option></select>
+                  <select v-model.number="commandTargetCount" :disabled="sceneLocked || enemyIntentConfig.enabled || forwardScoutEnabled"><option :value="1">1 艘</option><option :value="2">2 艘</option></select>
                 </label>
                 <div class="vf-plan-summary">
                   <strong v-if="isEscortAlgorithm">{{ scenarioPlan.protectedCount }} 护航目标 · {{ scenarioPlan.threatCount }} 敌船</strong>
@@ -2117,8 +2163,8 @@ watch((): WorkspaceHeaderState => ({
                   <option :value="8">8× 快速演示</option>
                 </select>
               </label>
-              <button class="vf-button success" type="button" :title="state.mission === 'PAUSED' ? '继续任务' : isEscortAlgorithm ? '编队护航（H）' : '开始任务'" :disabled="missionActionDisabled || flightCommandBusy" @click="startMission">
-                <Play :size="15" /> <span>{{ algorithmPreparing ? '准备中' : state.mission === 'PAUSED' ? '继续' : isEscortAlgorithm ? '编队护航（H）' : '开始' }}</span>
+              <button class="vf-button success" type="button" :title="state.mission === 'PAUSED' ? '继续任务' : forwardScoutEnabled ? '单 UAV 前方探索' : isEscortAlgorithm ? '编队护航（H）' : '开始任务'" :disabled="missionActionDisabled || flightCommandBusy" @click="startMission">
+                <Play :size="15" /> <span>{{ algorithmPreparing ? '准备中' : state.mission === 'PAUSED' ? '继续' : forwardScoutEnabled ? '前方探索' : isEscortAlgorithm ? '编队护航（H）' : '开始' }}</span>
               </button>
               <button class="vf-button" type="button" title="暂停任务" :disabled="state.mission !== 'RUNNING'" @click="pauseMission"><Pause :size="15" /><span>暂停</span></button>
               <button class="vf-button danger" type="button" title="停止任务" :disabled="state.mission === 'STOPPED'" @click="stopMission"><CircleStop :size="15" /><span>停止</span></button>
@@ -2191,6 +2237,13 @@ watch((): WorkspaceHeaderState => ({
 </template>
 
 <style scoped>
+.vf-forward-scout { margin: 10px 0; border: 1px solid #315254; border-radius: 8px; background: #11282cd9; color: #d7eeed; }
+.vf-forward-scout summary { padding: 11px 12px; cursor: pointer; font-size: 13px; font-weight: 600; }
+.vf-forward-scout summary small { margin-left: 8px; color: #9ebdbd; font-size: 10px; font-weight: 400; }
+.vf-forward-scout-body { display: grid; gap: 9px; padding: 0 12px 12px; }
+.vf-forward-scout-body label { display: flex; align-items: center; gap: 8px; font-size: 12px; }
+.vf-forward-scout-body input { accent-color: #6cddc2; }
+.vf-forward-scout-body p { margin: 0; color: #a6c1c1; font-size: 11px; line-height: 1.6; }
 .vf-scene-status { display: flex; align-items: center; gap: 8px; padding: 4px 10px; color: #a6dfd2; font-size: 11px; }
 .vf-scene-status.error { color: #ffd1a1; }
 .vf-playback-control { display: flex; align-items: center; gap: 5px; color: #b2d7d2; font-size: 11px; white-space: nowrap; }
@@ -2303,6 +2356,8 @@ watch((): WorkspaceHeaderState => ({
 .vf-plan-summary { display: grid; gap: 5px; margin-top: 10px; padding: 10px; border: 1px solid rgba(99,217,231,.24); border-radius: 5px; background: rgba(99,217,231,.05); }
 .vf-plan-summary strong { color: #eafffb; font-size: 12px; }
 .vf-plan-summary span, .vf-plan-summary small { color: #78aaa9; font-size: 10px; }
+.vf-forward-scout-ids { color: #9cc1bd; line-height: 1.6; }
+.vf-forward-scout-ids strong { color: #eafffb; }
 .vf-actions { display: flex; flex-wrap: wrap; gap: 7px; margin-top: 13px; }
 .vf-button { display: inline-flex; align-items: center; justify-content: center; gap: 6px; min-height: 34px; padding: 0 10px; color: #dff8f4; background: rgba(108, 228, 213, .06); border: 1px solid rgba(108, 228, 213, .24); border-radius: 4px; cursor: pointer; }
 .vf-button, .vf-expand, .vf-camera-actions button { white-space: nowrap; }

@@ -26,6 +26,20 @@ describe('original algorithm pose compatibility', () => {
     expect(result.payload.vehicles[0]).toMatchObject({eastM:10,northM:20,upM:25,headingDeg:90})
     expect(result.payload.vehicles[1]).toMatchObject({eastM:-2,northM:3,upM:0,headingDeg:180})
   })
+  it('binds a delayed forward-scout threat to an existing Unity target only with an explicit scene alias', () => {
+    const input = frame('FLEET_LOCAL_ENU')
+    input.metrics = { forwardScout: { enabled: true, targetCode: 'THREAT-001' } }
+    const before = structuredClone(input)
+    const origin = { eastM: -360, northM: -285, upM: 0 }
+    const native = adaptVirtualAlgorithmFrame(input, new Map(), { fleetOrigin: origin })
+    expect(native.payload.targets.map(target => target.deviceCode)).toEqual(['PROTECTED-001', 'THREAT-001'])
+    const mapped = adaptVirtualAlgorithmFrame(input, new Map(), {
+      fleetOrigin: origin, targetCodeAliases: { 'THREAT-001': 'TARGET-002' },
+    })
+    expect(mapped.payload.targets.map(target => target.deviceCode)).toEqual(['PROTECTED-001', 'TARGET-002'])
+    expect(mapped.payload.targets[1]).toMatchObject({ eastM: -355, northM: -279, targetType: 'THREAT_TARGET' })
+    expect(input).toEqual(before)
+  })
 })
 
 describe('return infrastructure frame compatibility', () => {
