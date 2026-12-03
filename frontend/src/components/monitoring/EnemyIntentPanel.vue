@@ -35,10 +35,6 @@ const responseStatus = computed(() => {
 })
 const probabilities = computed(() => intentProbabilities(result.value?.probabilities))
 const names = intentNames
-// Recorded top scores from the existing five-sample replay demonstration.
-const replayResults = Object.entries({
-  assembly: '97.1%', evasion: '90.9%', strike: '49.0%', surveillance: '79.8%', tracking: '74.2%',
-})
 const pipelineStage = computed(() => result.value?.status === 'RECOGNIZED'
   ? 3
   : result.value?.status === 'OBSERVING' ? 1 : 0)
@@ -68,26 +64,13 @@ const stages = computed(() => ['编队准备', '轨迹观测', '模型判别',
         <label>演示轨迹
           <select :value="modelValue.scenario" :disabled="locked" aria-label="意图识别演示轨迹"
             @change="update({ scenario: ($event.target as HTMLSelectElement).value })">
-            <option value="random">随机测试轨迹</option>
+            <option value="random">随机轮换测试轨迹</option>
             <option v-for="(name, code) in names" :key="code" :value="code">{{ name }}样本</option>
           </select>
         </label>
         <p class="enemy-intent-note">样本类别仅用于选择演示数据，识别结果由模型给出。自动处置：打击→围捕，跟踪/规避→守卫，其余→护航监视。</p>
+        <p v-if="modelValue.scenario === 'random'">每次生成场景随机抽取尚未展示的测试轨迹，五条展示完再开始下一轮。</p>
       </template>
-      <details class="enemy-intent-reference enemy-intent-dataset">
-        <summary>数据集说明</summary>
-        <p>当前演示使用原 CSV 的测试会话回放，模型输出 5 类意图。</p>
-        <p>上海大学的说明记载了另一套仿真数据集，共 11 类、33 个变体和 99 个样本。11 月 30 日资料包只提供了该数据集的文字说明。</p>
-      </details>
-      <details class="enemy-intent-reference enemy-intent-history">
-        <summary>历史识别结果</summary>
-        <p>以下概率来自原五类测试轨迹的单次回放，每类展示一个样本。</p>
-        <dl>
-          <div v-for="[code, score] in replayResults" :key="code">
-            <dt>{{ names[code] }}</dt><dd>{{ score }}</dd>
-          </div>
-        </dl>
-      </details>
       <div v-if="result?.enabled" class="enemy-intent-result" role="status" aria-live="polite">
         <ol class="enemy-intent-pipeline" aria-label="意图识别阶段">
           <li v-for="(stage, index) in stages" :key="stage" :aria-current="index === pipelineStage ? 'step' : undefined"
@@ -131,12 +114,6 @@ select { width: 100%; padding: 8px; border-radius: 5px; border: 1px solid #38575
 input { accent-color: #6cddc2; }
 p, small { margin: 0; color: #a6c1c1; font-size: 11px; line-height: 1.6; }
 .enemy-intent-note { color: #8faeb0; }
-.enemy-intent-reference { border-top: 1px solid #315254; padding-top: 7px; }
-.enemy-intent-reference summary { color: #b6d7d6; padding: 0; font-size: 11px; }
-.enemy-intent-reference p { margin-top: 5px; }
-.enemy-intent-history dl { display: grid; gap: 4px; margin: 7px 0 0; font-size: 11px; }
-.enemy-intent-history dl div { display: flex; justify-content: space-between; }
-.enemy-intent-history dd { margin: 0; font-variant-numeric: tabular-nums; }
 .enemy-intent-result { display: grid; gap: 7px; padding-top: 9px; border-top: 1px solid #315254; font-size: 12px; }
 progress { width: 100%; accent-color: #6cddc2; }
 .enemy-intent-recognized { color: #83e3ce; font-size: 18px; }

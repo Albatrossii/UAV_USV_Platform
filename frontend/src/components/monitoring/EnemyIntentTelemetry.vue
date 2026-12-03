@@ -9,30 +9,99 @@ const props = defineProps<{
   frame: AlgorithmRuntimeFrame | null
   missionState: string
   trackHistory?: EnemyTrackHistory
+  renderedTrackHistory?: EnemyTrackHistory
   targetView?: UnityTargetView | null
 }>()
 const history = shallowRef(emptyEnemyTracks())
 const renderedHistory = shallowRef(emptyEnemyTracks())
 const targetView = computed(() => props.targetView?.runId === props.frame?.runId ? props.targetView : null)
 watch(targetView, view => {
-  renderedHistory.value = view
-    ? appendEnemyTracks(renderedHistory.value, { ...view, sequence: view.sample })
-    : emptyEnemyTracks()
+  if (!view) return
+  const sequence = renderedHistory.value.runId === view.runId ? renderedHistory.value.sequence + 1 : 1
+  renderedHistory.value = appendEnemyTracks(renderedHistory.value, { ...view, sequence })
 }, { immediate: true, flush: 'sync' })
-const displayedHistory = computed(() => targetView.value ? renderedHistory.value : props.trackHistory ?? history.value)
+const displayedHistory = computed(() => {
+  if (!targetView.value) return props.trackHistory ?? history.value
+  const shared = props.renderedTrackHistory
+  return shared?.runId === targetView.value.runId ? shared : renderedHistory.value
+})
 const showTracks = ref(true)
 const collapsed = ref(false)
+const panel = ref<HTMLElement | null>(null)
+const position = ref<{ x: number; y: number } | null>(null)
+const panelStyle = computed(() => position.value
+  ? { left: `${position.value.x}px`, top: `${position.value.y}px`, right: 'auto' } : undefined)
+let drag: { id: number; x: number; y: number; left: number; top: number } | null = null
+let resizeObserver: ResizeObserver | undefined
+
+function movePanel(x: number, y: number) {
+  const element = panel.value
+  const parent = element?.offsetParent as HTMLElement | null
+  if (!element || !parent) return
+  const next = {
+    x: Math.max(0, Math.min(x, parent.clientWidth - element.offsetWidth)),
+    y: Math.max(0, Math.min(y, parent.clientHeight - element.offsetHeight)),
+  }
+  if (position.value?.x !== next.x || position.value?.y !== next.y) position.value = next
+}
+function startDrag(event: PointerEvent) {
+  if (event.button !== 0 || (event.target as HTMLElement).closest('button')) return
+  const element = panel.value
+  if (!element) return
+  drag = { id: event.pointerId, x: event.clientX, y: event.clientY, left: element.offsetLeft, top: element.offsetTop }
+  const header = event.currentTarget as HTMLElement
+  header.setPointerCapture(event.pointerId)
+  event.preventDefault()
+  event.stopPropagation()
+}
+function dragPanel(event: PointerEvent) {
+  if (!drag || event.pointerId !== drag.id) return
+  movePanel(drag.left + event.clientX - drag.x, drag.top + event.clientY - drag.y)
+  event.preventDefault()
+  event.stopPropagation()
+}
+function stopDrag(event: PointerEvent) {
+  if (event.pointerId !== drag?.id) return
+  drag = null
+  const header = event.currentTarget as HTMLElement
+  if (header.hasPointerCapture(event.pointerId)) header.releasePointerCapture(event.pointerId)
+}
+function moveWithKeyboard(event: KeyboardEvent) {
+  if (event.target !== event.currentTarget || !panel.value) return
+  if (event.key === 'Home') {
+    position.value = null
+    event.preventDefault()
+    return
+  }
+  const delta = { ArrowLeft: [-1, 0], ArrowRight: [1, 0], ArrowUp: [0, -1], ArrowDown: [0, 1] }[event.key]
+  if (!delta) return
+  const step = event.shiftKey ? 40 : 10
+  movePanel(panel.value.offsetLeft + delta[0]! * step, panel.value.offsetTop + delta[1]! * step)
+  event.preventDefault()
+}
+watch(panel, element => {
+  resizeObserver?.disconnect()
+  if (!element || typeof ResizeObserver === 'undefined') return
+  resizeObserver = new ResizeObserver(() => {
+    if (position.value) movePanel(position.value.x, position.value.y)
+  })
+  resizeObserver.observe(element)
+  if (element.offsetParent) resizeObserver.observe(element.offsetParent)
+}, { flush: 'post' })
 const receivedAt = ref(0)
 const now = ref(Date.now())
 let timer: ReturnType<typeof setInterval> | undefined
 watch(() => props.frame, frame => {
+  if (!frame || (renderedHistory.value.runId && renderedHistory.value.runId !== frame.runId)) {
+    renderedHistory.value = emptyEnemyTracks()
+  }
   if (!frame) { history.value = emptyEnemyTracks(); receivedAt.value = 0; return }
   if (frame.runId === history.value.runId && frame.sequence <= history.value.sequence) return
   history.value = appendEnemyTracks(history.value, frame)
   receivedAt.value = Date.now()
 }, { immediate: true, flush: 'sync' })
 onMounted(() => { timer = setInterval(() => { now.value = Date.now() }, 500) })
-onBeforeUnmount(() => clearInterval(timer))
+onBeforeUnmount(() => { clearInterval(timer); resizeObserver?.disconnect(); drag = null })
 const result = computed(() => props.frame?.metrics.enemyIntent as Record<string, unknown> | undefined)
 const intentEnabled = computed(() => result.value?.enabled === true)
 const visible = computed(() => showsEnemyTracks(props.frame))
@@ -114,8 +183,11 @@ const distance = (points: Array<{ x: number; y: number }>) => points.reduce((sum
 </script>
 
 <template>
-  <section v-if="visible" class="intent-telemetry" :class="{ live, collapsed }" aria-label="敌艇轨迹与意图态势">
-    <header><div><span class="signal" /> <strong>敌艇轨迹与意图</strong></div>
+  <section v-if="visible" ref="panel" class="intent-telemetry" :style="panelStyle" :class="{ live, collapsed }" aria-label="敌艇轨迹与意图态势">
+    <header tabindex="0" aria-label="拖动轨迹窗口，方向键移动，Home 键复位" title="拖动标题栏移动窗口，Home 键复位"
+      @pointerdown="startDrag" @pointermove="dragPanel" @pointerup="stopDrag" @pointercancel="stopDrag" @lostpointercapture="drag = null"
+      @keydown="moveWithKeyboard"><div><span class="signal" /> <strong>敌艇轨迹与意图</strong></div>
+      <button v-if="position" type="button" aria-label="复位轨迹窗口" @click="position = null">复位</button>
       <button type="button" :aria-expanded="!collapsed" @click="collapsed = !collapsed">{{ collapsed ? '展开' : '收起' }}</button>
     </header>
     <template v-if="!collapsed">
@@ -165,11 +237,12 @@ const distance = (points: Array<{ x: number; y: number }>) => points.reduce((sum
 </template>
 
 <style scoped>
-.intent-telemetry{position:absolute;z-index:35;top:14px;right:14px;width:min(320px,42%);max-height:calc(100% - 28px);overflow:auto;box-sizing:border-box;color:#deeeed;background:#071d26ed;border:1px solid #39636c;border-radius:9px;box-shadow:0 12px 30px #0005;backdrop-filter:blur(10px);font-size:11px}
+.intent-telemetry{position:absolute;z-index:35;top:14px;left:14px;width:min(320px,42%);max-height:calc(100% - 28px);overflow:auto;box-sizing:border-box;color:#deeeed;background:#071d26ed;border:1px solid #39636c;border-radius:9px;box-shadow:0 12px 30px #0005;backdrop-filter:blur(10px);font-size:11px}
 header{display:flex;align-items:center;justify-content:space-between;padding:11px 12px;border-bottom:1px solid #28454f}header>div{display:flex;align-items:center;gap:7px}header strong{font-size:12px}.signal{width:6px;height:6px;border-radius:50%;background:#6f979a}.live .signal{background:#64e5d1;box-shadow:0 0 9px #64e5d1}
 button{color:#a0d7d5;background:transparent;border:0;font:inherit;cursor:pointer;padding:4px}button:hover{color:white}.intent-status{display:flex;justify-content:space-between;gap:6px;padding:10px 12px 4px}.intent-status b{color:#8edcca;font-size:11px}.intent-status>span{color:#7ea1ac;white-space:nowrap}.intent-verdict{display:flex;align-items:center;justify-content:space-between;padding:7px 12px 10px}.intent-verdict strong{color:#ffcd84;font-size:20px}.intent-verdict small{font-size:11px;font-weight:400}.intent-verdict>span{font-size:10px;color:#bad9d7}.intent-observation{display:grid;gap:6px;padding:8px 12px 10px;color:#8cafb5}progress{width:100%;height:5px;accent-color:#71e9cf}svg{display:block;width:calc(100% - 20px);margin:0 10px;background:#061720;border:1px solid #22414d;border-radius:4px}svg text{fill:currentColor;font-size:10px;paint-order:stroke;stroke:#061720;stroke-width:2px}.north,.scale,.empty{color:#87a9b4}.track-tools{display:flex;justify-content:space-between;align-items:center;padding:6px 12px;color:#7498a2;font-size:10px}.track-records{padding:0 12px 8px;display:grid;gap:5px}.track-records>div{display:flex;justify-content:space-between;font-size:10px}.track-records span{color:#a2bfc0}footer{padding:8px 12px;border-top:1px solid #28454f;color:#7798a2;font-size:9px}.live .track-pulse{transform-origin:center;animation:track-pulse 1.8s ease-out infinite}.live .track-recent{stroke-dasharray:6 3;animation:track-flow 1.8s linear infinite}@keyframes track-pulse{from{r:5;opacity:.7}to{r:15;opacity:0}}@keyframes track-flow{to{stroke-dashoffset:-18}}
-@media(max-width:700px){.intent-telemetry{right:8px;top:8px;width:240px;max-width:50%}header{padding:8px}header strong{font-size:10px}.track-records{display:none}}@media(prefers-reduced-motion:reduce){.live .track-pulse,.live .track-recent{animation:none}}
+@media(max-width:700px){.intent-telemetry{left:8px;top:8px;width:240px;max-width:50%}header{padding:8px}header strong{font-size:10px}.track-records{display:none}}@media(prefers-reduced-motion:reduce){.live .track-pulse,.live .track-recent{animation:none}}
 .intent-telemetry{scrollbar-width:thin;scrollbar-color:#3b6573 transparent}
+header{cursor:grab;touch-action:none;user-select:none}header:active{cursor:grabbing}header:focus-visible{outline:2px solid #78e9ca;outline-offset:-2px}
 @media(max-height:800px){
   .intent-telemetry{width:min(290px,38%)}
   header{padding:7px 10px}

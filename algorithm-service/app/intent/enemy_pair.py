@@ -36,9 +36,11 @@ class PairIntentRecognizer:
         self.model.load_state_dict(checkpoint["state_dict"], strict=True)
         self.model.eval()
 
-    def select_session(self, scenario="random", seed=42):
+    def select_session(self, scenario="random", seed=None, excluded_sessions=()):
         if scenario not in {"random", *INTENT_NAMES}:
             raise ValueError("不支持的意图演示轨迹")
+        if not isinstance(excluded_sessions, (list, tuple)) or any(not isinstance(sid, str) for sid in excluded_sessions):
+            raise ValueError("演示轨迹历史必须是会话编号列表")
         data = pd.read_csv(ASSET_ROOT / "double_45_146frames.csv",
                            dtype={"session_id": str, "usv_id": str})
         # Ground-truth labels select a demo fixture only. They never enter the
@@ -49,6 +51,13 @@ class PairIntentRecognizer:
                           data.session_id == sid, "intent_label"].eq(scenario).all()]
         if not candidates:
             raise ValueError("所选类别没有原始测试轨迹")
+        if scenario == "random" and seed is None:
+            remaining = [sid for sid in candidates if sid not in excluded_sessions]
+            if remaining:
+                candidates = remaining
+            elif excluded_sessions and len(candidates) > 1:
+                # Begin a new cycle without immediately repeating its last sample.
+                candidates = [sid for sid in candidates if sid != excluded_sessions[-1]]
         sid = str(np.random.default_rng(seed).choice(candidates))
         rows = data.loc[data.session_id == sid].drop(columns=["intent_label"]).copy()
         self.validate_rows(rows)

@@ -1,4 +1,5 @@
 import { mount } from '@vue/test-utils'
+import { nextTick } from 'vue'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import type { AlgorithmRuntimeFrame } from '@/types/mission'
 import EnemyIntentTelemetry from './EnemyIntentTelemetry.vue'
@@ -14,6 +15,43 @@ function frame(sequence = 1, runId = 1): AlgorithmRuntimeFrame {
 }
 afterEach(() => vi.useRealTimers())
 describe('enemy intent presentation', () => {
+  it('moves the window inside its parent and supports resetting its position', async () => {
+    const wrapper = mount(EnemyIntentTelemetry, { props: { frame: frame(), missionState: 'RUNNING' } })
+    const panel = wrapper.get('section').element as HTMLElement
+    const parent = document.createElement('div')
+    Object.defineProperties(parent, { clientWidth: { value: 800 }, clientHeight: { value: 600 } })
+    Object.defineProperties(panel, {
+      offsetParent: { value: parent }, offsetWidth: { value: 320 }, offsetHeight: { value: 400 },
+      offsetLeft: { get: () => parseFloat(panel.style.left || '14') },
+      offsetTop: { get: () => parseFloat(panel.style.top || '14') },
+    })
+    const header = wrapper.get('header')
+    const element = header.element as HTMLElement
+    element.setPointerCapture = vi.fn()
+    element.hasPointerCapture = vi.fn().mockReturnValue(true)
+    element.releasePointerCapture = vi.fn()
+    async function pointer(type: string, clientX = 0, clientY = 0) {
+      const event = new MouseEvent(type, { button: 0, clientX, clientY, bubbles: true })
+      Object.defineProperty(event, 'pointerId', { value: 1 })
+      element.dispatchEvent(event)
+      await nextTick()
+    }
+    await pointer('pointerdown', 60, 50)
+    await pointer('pointermove', 260, 80)
+    expect(panel.style.left).toBe('214px')
+    expect(panel.style.top).toBe('44px')
+    await pointer('pointermove', 9999, 9999)
+    expect(panel.style.left).toBe('480px')
+    expect(panel.style.top).toBe('200px')
+    await pointer('pointerup')
+    expect(element.releasePointerCapture).toHaveBeenCalledWith(1)
+    await header.trigger('keydown', { key: 'ArrowLeft' })
+    expect(panel.style.left).toBe('470px')
+    await wrapper.get('[aria-label="复位轨迹窗口"]').trigger('click')
+    expect(panel.style.left).toBe('')
+    wrapper.unmount()
+  })
+
   it('records actual enemy positions once per sequence and resets between runs', () => {
     const first = appendEnemyTracks(emptyEnemyTracks(), frame())
     const second = appendEnemyTracks(first, frame(2))
@@ -103,6 +141,37 @@ describe('enemy intent presentation', () => {
     expect(wrapper.text()).toContain('北 ↑ · 俯视')
     expect(wrapper.text()).not.toContain('Unity 已接收')
     wrapper.unmount()
+  })
+  it('retains rendered trails across camera-report gaps and panel remounts', async () => {
+    const view = (sample: number, runId = 1) => readUnityTargetView({
+      runId, sequence: 4, sample, aspect: 2,
+      projection: [.01, 0, 0, 0, 0, 0, .01, 0, 0, 0, 0, 0, 0, 0, 0, 1],
+      targets: [...frame(sample, runId).targets,
+        { code: 'PROTECTED-001', x: 0, y: 0, z: 0, heading: 0 }],
+    })!
+    const first = view(1)
+    const second = view(2)
+    const wrapper = mount(EnemyIntentTelemetry, {
+      props: { frame: frame(4), missionState: 'RUNNING', targetView: first },
+    })
+    await wrapper.setProps({ targetView: null })
+    await wrapper.setProps({ targetView: second })
+    expect(wrapper.get('[data-track="THREAT-001"]').attributes('points')?.split(' ')).toHaveLength(2)
+    expect(wrapper.text()).toContain('航迹 1 m')
+    await wrapper.setProps({ targetView: null })
+    await wrapper.setProps({ targetView: { ...view(3), sample: 1, sequence: 5 } })
+    expect(wrapper.get('[data-track="THREAT-001"]').attributes('points')?.split(' ')).toHaveLength(3)
+    wrapper.unmount()
+
+    let renderedTrackHistory = appendEnemyTracks(emptyEnemyTracks(), { ...first, sequence: first.sample })
+    renderedTrackHistory = appendEnemyTracks(renderedTrackHistory, { ...second, sequence: second.sample })
+    const restored = mount(EnemyIntentTelemetry, {
+      props: { frame: frame(4), missionState: 'RUNNING', targetView: second, renderedTrackHistory },
+    })
+    expect(restored.get('[data-track="THREAT-001"]').attributes('points')?.split(' ')).toHaveLength(2)
+    await restored.setProps({ frame: frame(1, 2), targetView: view(1, 2) })
+    expect(restored.get('[data-track="THREAT-001"]').attributes('points')?.split(' ')).toHaveLength(1)
+    restored.unmount()
   })
   it('freezes motion styling on pause or stale data, then resumes on a new frame', async () => {
     vi.useFakeTimers()

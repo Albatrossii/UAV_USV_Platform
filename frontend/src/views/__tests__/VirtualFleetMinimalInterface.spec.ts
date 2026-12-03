@@ -10,7 +10,7 @@ import { simulationRuntime } from '@/composables/simulationRuntime'
 import { appendExperimentFrame, archiveError } from '@/services/experimentArchive'
 import { useAuthStore } from '@/stores/auth'
 import { useUnityBridgeStore } from '@/stores/unityBridge'
-import { controlAlgorithmRun } from '@/api/algorithm'
+import { controlAlgorithmRun, prepareAlgorithmRun, setSimulationPlaybackRate } from '@/api/algorithm'
 import { fetchRuntimeNodes } from '@/api/monitoring'
 import type { AlgorithmRuntimeFrame } from '@/types/mission'
 
@@ -58,6 +58,7 @@ vi.mock('@/services/experimentArchive', async () => {
 })
 vi.mock('@/api/algorithm', () => ({
   prepareAlgorithmRun: vi.fn().mockResolvedValue({}),
+  setSimulationPlaybackRate: vi.fn().mockResolvedValue({}),
   controlAlgorithmRun: vi.fn(),
   fetchAlgorithmRunStatus: vi.fn().mockResolvedValue({ state: 'STOPPED', sequence: 0 }),
   fetchAlgorithmFrames: vi.fn().mockResolvedValue([]),
@@ -73,6 +74,7 @@ interface ViewSetup {
   scenarioLoading: boolean
   unityReady: boolean
   algorithmPrepared: boolean
+  buildAlgorithmPrepareConfig: (poses: []) => { enemyIntent?: { scenario: string; excludedSessionIds: string[] } }
   selectedDevice: string
   cameraMode: string
   leftPanelCollapsed: boolean
@@ -111,6 +113,29 @@ function frame(sequence = 1, terminalStatus: AlgorithmRuntimeFrame['terminalStat
 }
 
 describe('VirtualFleetConfigView minimal simulation interface', () => {
+  it('provides a top-level return button and Escape to leave the expanded view', async () => {
+    const { wrapper, setup } = await createView()
+    const originalRun = setup.state.runId
+    vi.mocked(controlAlgorithmRun).mockClear()
+    vi.mocked(prepareAlgorithmRun).mockClear()
+    await wrapper.get('[aria-label="放大画面"]').trigger('click')
+    expect(wrapper.get('.vf-stage-panel').classes()).toContain('expanded')
+    const exit = document.querySelector<HTMLButtonElement>('.vf-exit-expanded')!
+    expect(exit.textContent).toContain('返回原页面')
+    expect(exit.parentElement).toBe(document.body)
+    exit.click()
+    await flushPromises()
+    expect(wrapper.get('.vf-stage-panel').classes()).not.toContain('expanded')
+    expect(document.querySelector('.vf-exit-expanded')).toBeNull()
+    await wrapper.get('[aria-label="放大画面"]').trigger('click')
+    window.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape' }))
+    await flushPromises()
+    expect(wrapper.get('.vf-stage-panel').classes()).not.toContain('expanded')
+    expect(setup.state.runId).toBe(originalRun)
+    expect(controlAlgorithmRun).not.toHaveBeenCalled()
+    expect(prepareAlgorithmRun).not.toHaveBeenCalled()
+  })
+
   beforeEach(() => {
     vi.useFakeTimers()
     vi.setSystemTime(new Date('2026-10-11T09:00:00.000Z'))
@@ -131,6 +156,7 @@ describe('VirtualFleetConfigView minimal simulation interface', () => {
     archiveError.value = ''
     sessionStorage.clear()
     localStorage.removeItem('virtual-fleet.enemy-intent.v1:admin')
+    localStorage.removeItem('virtual-fleet.enemy-intent.v1:admin:replay-history')
     vi.unstubAllGlobals()
     vi.useRealTimers()
   })
@@ -551,11 +577,16 @@ describe('VirtualFleetConfigView minimal simulation interface', () => {
     expect(appendExperimentFrame).not.toHaveBeenCalled()
   })
 
-  it('defaults to accelerated demos, locks the rate while running, and shares only the current frame', async () => {
+  it('changes playback on the existing run without preparing another scene', async () => {
     const { wrapper, setup } = await createView()
     const rate = wrapper.get('[aria-label="仿真演示速度"]')
-    expect((rate.element as HTMLSelectElement).value).toBe('2')
-    expect(rate.attributes('disabled')).toBeDefined()
+    expect((rate.element as HTMLSelectElement).value).toBe('8')
+    expect(rate.attributes('disabled')).toBeUndefined()
+    setup.algorithmPrepared = true
+    vi.mocked(prepareAlgorithmRun).mockClear()
+    await rate.setValue('32')
+    expect(setSimulationPlaybackRate).toHaveBeenCalledWith(setup.state.runId, 32)
+    expect(prepareAlgorithmRun).not.toHaveBeenCalled()
     setup.state.mission = 'STOPPED'
     await flushPromises()
     expect(rate.attributes('disabled')).toBeUndefined()
@@ -565,6 +596,31 @@ describe('VirtualFleetConfigView minimal simulation interface', () => {
     setup.currentAlgorithmFrame = null
     await flushPromises()
     expect(simulationRuntime.frame.value).toBeNull()
+  })
+
+  it('sends used random replay sessions and remembers the cycle after remounting', async () => {
+    const initial = await createView()
+    Object.assign(initial.setup.state, { algorithm: 'ESCORT_GUARD', mission: 'STOPPED' })
+    await flushPromises()
+    await initial.wrapper.get('.enemy-intent-panel input[type="checkbox"]').setValue(true)
+    const first = frame(1)
+    first.metrics.enemyIntent = { scenario: 'random', sessionId: 'sample-a' }
+    initial.setup.currentAlgorithmFrame = first
+    await flushPromises()
+    const second = frame(2)
+    second.metrics.enemyIntent = { scenario: 'random', sessionId: 'sample-b' }
+    initial.setup.currentAlgorithmFrame = second
+    await flushPromises()
+    expect(initial.setup.buildAlgorithmPrepareConfig([]).enemyIntent).toMatchObject({
+      scenario: 'random', excludedSessionIds: ['sample-a', 'sample-b'],
+    })
+    initial.wrapper.unmount()
+    wrappers.splice(wrappers.indexOf(initial.wrapper), 1)
+    sessionStorage.clear()
+    const restored = await createView()
+    Object.assign(restored.setup.state, { algorithm: 'ESCORT_GUARD', mission: 'STOPPED' })
+    await flushPromises()
+    expect(restored.setup.buildAlgorithmPrepareConfig([]).enemyIntent?.excludedSessionIds).toEqual(['sample-a', 'sample-b'])
   })
 
   it('remembers the chosen intent sample without depending on a recoverable algorithm frame', async () => {

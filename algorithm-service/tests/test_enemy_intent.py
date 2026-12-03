@@ -19,6 +19,20 @@ def recognizer():
     return PairIntentRecognizer()
 
 
+def test_random_demo_cycles_through_distinct_test_sessions(recognizer):
+    used = []
+    for _ in model_source.ORIGINAL_SPLIT['test']:
+        sid, rows = recognizer.select_session('random', excluded_sessions=used)
+        assert sid not in used
+        assert 'intent_label' not in rows
+        used.append(sid)
+    assert set(used) == set(model_source.ORIGINAL_SPLIT['test'])
+    next_sid, _ = recognizer.select_session('random', excluded_sessions=used)
+    assert next_sid != used[-1]
+    seeded, _ = recognizer.select_session('random', 42)
+    assert recognizer.select_session('random', 42, used)[0] == seeded
+
+
 @pytest.mark.parametrize("scenario", model_source.DOUBLE_CLASSES)
 def test_first_window_matches_supplied_classifier(recognizer, scenario):
     sid, rows = recognizer.select_session(scenario)
