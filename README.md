@@ -12,6 +12,9 @@
 ## 项目文档
 
 - [总体架构说明](docs/architecture.md)
+- [GBCSSFLA 与双敌艇轨迹意图识别接入](docs/enemy-intent-integration.md)（算法仿真内启用）
+- [意图识别资料核对与数据说明](docs/intent-dataset-reference.md)（11 月 30 日交付包、五类回放与上海大学数据说明）
+- [HyperQGC 地面站接入与硬件联调](docs/ground-station-integration.md)（页面入口 `/ground-station`）
 - [前后端模块规划](docs/frontend-backend-roadmap.md)
 - [任务管理模块设计](docs/mission-management-design.md)
 - [阿里云语音控制快速启动](docs/voice-control-p1/ALIYUN-QUICKSTART.md)
@@ -103,6 +106,17 @@ com.uavusv.platform
 - 前端：在 `frontend/package.json` 运行 `dev`
 
 ## 默认地址
+
+### 10 月 27 日护航指令版
+
+算法仿真工作区使用 `escort-20261027`，初始三机三艇在护航目标后方单排列队，所有无人机高度为零。左侧“无人机飞行准备”可分别控制三架无人机垂直起飞、悬停、垂直降落；起飞目标高度沿用新脚本按场景种子生成的随机高度，悬停锁定指令到达时的实际高度，降落保持水平位置不变。
+
+- 21 / 22 / 23：UAV-001 起飞 / 悬停 / 降落。
+- 24 / 25 / 26：UAV-002 起飞 / 悬停 / 降落。
+- 27 / 28 / 29：UAV-003 起飞 / 悬停 / 降落。
+- 按 **H** 或点击“编队护航（H）”：全体连续移动到护航槽位，无人机同时升高，编队完成后开始护航。文本“编队护航”对应 30 号指令。输入框中输入 H 不触发快捷键。
+
+飞行准备指令仅在静止准备阶段有效；开始护航后沿用守卫、追击、分组与围捕流程。文字/语音可使用“一号无人机垂直起飞”“二号无人机悬停”“三号无人机垂直降落”或相应编号指令。旧版 Python 运行配置 `escort-20261020` 保留原有行为；更新前已生成的场景需要重新生成，才能使用新指令。
 
 - 前端：http://localhost:5174
 - 后端：http://localhost:8081

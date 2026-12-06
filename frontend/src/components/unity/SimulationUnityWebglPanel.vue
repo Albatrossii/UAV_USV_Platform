@@ -14,7 +14,7 @@ import type { UnityPresentationOutgoing } from '@/types/voiceControl'
 
 const RUNTIME_SCOPE = 'VIRTUAL_FLEET' as const
 const RUNTIME_INSTANCE_ID = 'virtual-fleet-unity-01'
-const WEBGL_SOURCE = '/unity-virtual-fleet/index.html?embedded=1&build=20261021-command-camera'
+const WEBGL_SOURCE = '/unity-virtual-fleet/index.html?embedded=1&build=20261127-target-view'
 
 const emit = defineEmits<{
   unityReady: []
@@ -123,6 +123,12 @@ function handleWindowMessage(event: MessageEvent) {
   if (event.origin !== window.location.origin) return
   let message = parseUnityWindowMessage(event.data)
   if (!message) return
+  if (message.type === 'virtualFleetTargetView') {
+    if (event.data?.runtimeScope === RUNTIME_SCOPE && event.data?.runtimeInstanceId === RUNTIME_INSTANCE_ID) {
+      emit('unityMessage', message)
+    }
+    return
+  }
 
   if (message.type === 'unityProgress') {
     const progress = Number(message.payload?.progress ?? 0)

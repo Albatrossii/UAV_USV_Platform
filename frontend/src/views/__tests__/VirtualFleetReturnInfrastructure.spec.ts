@@ -249,9 +249,23 @@ describe('VirtualFleetConfigView return infrastructure payloads', () => {
     await flushPromises()
     expect(setup.scenarioReadyRunId).toBeNull()
     expect(setup.scenarioLoading).toBe(false)
-    expect(wrapper.text()).toContain('PROTECTED-001 的护航初始位置未通过场景校验')
+    expect(wrapper.get('.vf-scene-status').text()).toContain('PROTECTED-001 的护航初始位置未通过场景校验')
     expect(controlAlgorithmRun).not.toHaveBeenCalled()
     expect(prepareAlgorithmRun).toHaveBeenCalledOnce()
+  })
+
+  it('shows a retry if Unity does not acknowledge the new scenario', async () => {
+    const { wrapper, setup } = await createView()
+    const local = buildReturnInfrastructure({ uavCount: 3, usvCount: 3, worldHeight: 280 })
+    vi.mocked(fetchAlgorithmFrames).mockImplementation(async runId => [escortBerthPreview(runId, local)])
+    await setup.generateScenario()
+    await flushPromises()
+    expect(wrapper.get('.vf-scene-status').text()).toContain('正在等待 Unity 校验场景')
+    await vi.advanceTimersByTimeAsync(20_000)
+    expect(setup.scenarioLoading).toBe(false)
+    expect(setup.scenarioReadyRunId).toBeNull()
+    expect(wrapper.get('.vf-scene-status').text()).toContain('Unity 场景校验超过 20 秒')
+    expect(controlAlgorithmRun).not.toHaveBeenCalled()
   })
 
   it('accepts rendered hull pivot offsets without moving the authoritative escort route origin', async () => {

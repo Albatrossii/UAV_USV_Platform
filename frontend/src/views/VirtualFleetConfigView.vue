@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, onActivated, onBeforeUnmount, onDeactivated, onMounted, provide, reactive, ref, watch } from 'vue'
+import { computed, nextTick, onActivated, onBeforeUnmount, onDeactivated, onMounted, provide, reactive, ref, watch } from 'vue'
 import {
   AudioLines,
   ChevronRight,
@@ -21,9 +21,13 @@ import TaskConsoleShell from '@/components/workspace/TaskConsoleShell.vue'
 import NodeCommunicationPanel from '@/components/monitoring/NodeCommunicationPanel.vue'
 import CompactNodeViewBar from '@/components/monitoring/CompactNodeViewBar.vue'
 import CommandGroupSummary from '@/components/monitoring/CommandGroupSummary.vue'
+import EnemyIntentPanel, { type EnemyIntentConfig } from '@/components/monitoring/EnemyIntentPanel.vue'
+import { appendEnemyTracks, emptyEnemyTracks, intentNames, showsEnemyTracks } from '@/utils/enemyIntentPresentation'
 import { nodeMonitoringKey, useNodeMonitoring } from '@/composables/useNodeMonitoring'
 import { buildNodeCommunicationRows } from '@/utils/nodeCommunication'
 import { ApiClientError } from '@/api/http'
+import { interpretVoiceText } from '@/api/voiceIntelligence'
+import { fetchVoiceContexts, createVoiceProposal, confirmVoiceProposal, fetchVoiceExecution } from '@/api/voiceControl'
 import VoiceP0ControlPanel from '@/components/voice/VoiceP0ControlPanel.vue'
 import {
   simulationRuntime,
@@ -37,6 +41,7 @@ import {
   fetchAlgorithmFrames,
   fetchAlgorithmRunStatus,
   prepareAlgorithmRun,
+  setSimulationPlaybackRate,
 } from '@/api/algorithm'
 import { useAuthStore } from '@/stores/auth'
 import { useUnityBridgeStore } from '@/stores/unityBridge'
@@ -151,6 +156,7 @@ const recoveringScene = simulationRuntime.recovering
 let savedScenario: Record<string, unknown> | null = restoredRuntime?.savedScenario ?? null
 let latestPoseBatch: Record<string, unknown> | null = restoredRuntime?.latestPoseBatch ?? null
 let recoveryTimer: number | undefined
+let scenarioAckTimer: number | undefined
 let recoveryPoseSequence: number | null = null
 let restoredCamera = { mode: 'overview', deviceCode: '' }
 const unityReady = ref(false)
@@ -189,7 +195,9 @@ const registeredVoiceRunId = ref<number | null>(restoredRuntime?.state.runId ?? 
 const algorithmPrepareError = ref('')
 const algorithmPreparing = ref(false)
 const missionActionMessage = ref('')
+const sceneSetupError = ref('')
 const webglExpanded = ref(false)
+const expandButton = ref<HTMLButtonElement | null>(null)
 const leftPanelCollapsed = ref(false)
 const panelTransitioning = ref(false)
 let panelTransitionTimer: number | undefined
@@ -217,6 +225,51 @@ const sceneLocked = computed(() => (
   || state.mission === 'PAUSED'
 ))
 const commandTargetCount = ref(restoredRuntime?.currentAlgorithmFrame?.metrics?.threatCount === 1 ? 1 : 2)
+const restoredEnemyIntent = restoredRuntime?.currentAlgorithmFrame?.metrics?.enemyIntent as Record<string, unknown> | undefined
+const intentPreferenceKey = `virtual-fleet.enemy-intent.v1:${runtimeRecoveryUser}`
+function loadIntentPreference(): EnemyIntentConfig | null {
+  if (!runtimeRecoveryUser) return null
+  try {
+    const raw = localStorage.getItem(intentPreferenceKey)
+    if (!raw) return null
+    const stored = JSON.parse(raw) as Partial<EnemyIntentConfig> | null
+    if (!stored || typeof stored.enabled !== 'boolean'
+      || (stored.mode !== 'automatic' && stored.mode !== 'manual')
+      || typeof stored.scenario !== 'string'
+      || (stored.scenario !== 'random' && !Object.keys(intentNames).includes(stored.scenario))) return null
+    return { enabled: stored.enabled, mode: stored.mode, scenario: stored.scenario }
+  } catch {
+    return null
+  }
+}
+const restoredIntentLocked = restoredRuntime?.state.mission === 'RUNNING' || restoredRuntime?.state.mission === 'PAUSED'
+const enemyIntentConfig = ref<EnemyIntentConfig>((restoredIntentLocked ? null : loadIntentPreference()) ?? {
+  enabled: restoredEnemyIntent?.enabled === true,
+  mode: restoredEnemyIntent?.mode === 'automatic' ? 'automatic' : 'manual',
+  scenario: String(restoredEnemyIntent?.scenario ?? 'random'),
+})
+const replayHistoryKey = `${intentPreferenceKey}:replay-history`
+const replaySessionHistory = ref<string[]>((() => {
+  try {
+    const saved: unknown = JSON.parse(localStorage.getItem(replayHistoryKey) ?? '[]')
+    return Array.isArray(saved) && saved.every(id => typeof id === 'string') ? [...new Set(saved)].slice(-5) : []
+  } catch { return [] }
+})())
+watch(() => currentAlgorithmFrame.value?.metrics.enemyIntent, value => {
+  const sample = value as Record<string, unknown> | undefined
+  if (sample?.scenario !== 'random' || typeof sample.sessionId !== 'string') return
+  const used = replaySessionHistory.value
+  if (used[used.length - 1] === sample.sessionId) return
+  replaySessionHistory.value = used.includes(sample.sessionId) ? [sample.sessionId] : [...used, sample.sessionId].slice(-5)
+  try { localStorage.setItem(replayHistoryKey, JSON.stringify(replaySessionHistory.value)) } catch { /* best-effort */ }
+}, { immediate: true, flush: 'sync' })
+watch(enemyIntentConfig, config => {
+  if (!runtimeRecoveryUser || authStore.user?.username !== runtimeRecoveryUser) return
+  try { localStorage.setItem(intentPreferenceKey, JSON.stringify(config)) } catch { /* best-effort */ }
+}, { flush: 'sync' })
+watch(() => enemyIntentConfig.value.enabled, enabled => {
+  if (enabled) commandTargetCount.value = 2
+})
 const scenarioPlan = computed(() => {
   const plan = deriveAdaptiveScenarioPlan(state.uavCount, state.usvCount)
   return isEscortAlgorithm.value
@@ -266,6 +319,33 @@ const algorithmMissionPhase = computed(() => String(
   || (state.mission === 'RUNNING' ? 'TRANSIT' : 'READY'),
 ).toUpperCase())
 const missionMetrics = computed(() => currentAlgorithmFrame.value?.metrics ?? {})
+const restoredPlaybackRate = Number(restoredRuntime?.currentAlgorithmFrame?.metrics?.simulationPlaybackRate)
+const simulationPlaybackRate = ref([1, 2, 4, 8, 16, 32].includes(restoredPlaybackRate) ? restoredPlaybackRate : 8)
+const playbackRateUpdating = ref(false)
+async function changePlaybackRate(event: Event) {
+  const selected = Number((event.target as HTMLSelectElement).value)
+  const previous = simulationPlaybackRate.value
+  if (![1, 2, 4, 8, 16, 32].includes(selected) || playbackRateUpdating.value) return
+  simulationPlaybackRate.value = selected
+  if (!algorithmPrepared.value) return
+  const runId = state.runId
+  playbackRateUpdating.value = true
+  try {
+    await setSimulationPlaybackRate(runId, selected)
+  } catch (error) {
+    if (state.runId === runId) {
+      simulationPlaybackRate.value = previous
+      missionActionMessage.value = `演示速度更新失败：${error instanceof Error ? error.message : String(error)}`
+    }
+  } finally {
+    playbackRateUpdating.value = false
+  }
+}
+watch(currentAlgorithmFrame, frame => {
+  simulationRuntime.enemyTracks.value = frame && showsEnemyTracks(frame)
+    ? appendEnemyTracks(simulationRuntime.enemyTracks.value, frame) : emptyEnemyTracks()
+  simulationRuntime.frame.value = frame
+}, { immediate: true, flush: 'sync' })
 // A child algorithm can finish while the single-device wrapper still waits
 // for an operator decision, a return, or the final presentation receipt. Only
 // the committed runtime terminal state completes all three display elements.
@@ -464,6 +544,7 @@ const state = reactive(restoredRuntime?.state ?? {
   runId: 7001,
   sequence: 0,
 })
+watch(() => state.mission, mission => { simulationRuntime.missionState.value = mission }, { immediate: true, flush: 'sync' })
 
 let runtimeRecoveryWriteTimer: number | undefined
 
@@ -569,6 +650,25 @@ const missionActionDisabled = computed(() => {
   if (state.mission === 'PAUSED') return !algorithmPrepared.value
   return !unityReady.value || scenarioLoading.value || scenarioReadyRunId.value !== state.runId
 })
+const sceneSetupStatus = computed(() => {
+  if (sceneSetupError.value) return sceneSetupError.value
+  if (recoveringScene.value) return '正在恢复 Unity 场景…'
+  if (scenarioLoading.value) {
+    return algorithmPrepared.value || !isEscortAlgorithm.value
+      ? '正在等待 Unity 校验场景…'
+      : enemyIntentConfig.value.enabled ? '正在加载意图模型与回放首帧…' : '正在准备算法首帧…'
+  }
+  if (algorithmPreparing.value) return '正在启动算法运行器…'
+  return ''
+})
+
+function failSceneSetup(message: string) {
+  clearTimeout(scenarioAckTimer)
+  scenarioLoading.value = false
+  scenarioReadyRunId.value = null
+  sceneSetupError.value = message
+  addLog(message)
+}
 
 function addLog(message: string) {
   const time = new Date().toLocaleTimeString('zh-CN', { hour12: false })
@@ -652,6 +752,7 @@ function finalizeTerminalMission(status: string, sequence: number) {
 }
 
 function onUnityLoading() {
+  clearTimeout(scenarioAckTimer)
   clearTimeout(initialCameraTimer)
   latestCameraRequestId = ''
   cameraFeedback.value = ''
@@ -689,6 +790,7 @@ function finishSceneRecovery() {
   recoveryPoseSequence = null
   recoveringScene.value = false
   scenarioLoading.value = false
+  sceneSetupError.value = ''
   scenarioReadyRunId.value = state.runId
   simulationRuntime.recoveryError.value = ''
   if (restoredCamera.deviceCode) send('selectDevice', { deviceCode: restoredCamera.deviceCode })
@@ -821,7 +923,7 @@ async function onUnityReady() {
 function onUnityError(message: string) {
   unityReady.value = false
   if (recoveringScene.value) failSceneRecovery(message)
-  else scenarioLoading.value = false
+  else failSceneSetup(`Unity 场景加载失败：${message}`)
   addLog(`Unity 错误: ${message}`)
 }
 
@@ -853,6 +955,11 @@ function onUnityMessage(message: UnityMessage) {
     if (recoveringScene.value) {
       if (!success) failSceneRecovery('Unity 场景恢复失败，请重试；原任务未重置。')
       else if (recoveryPoseSequence === null) restoreLatestPose()
+      return
+    }
+    clearTimeout(scenarioAckTimer)
+    if (!success) {
+      failSceneSetup(String(message.payload?.message ?? 'Unity 未通过场景校验，请重新生成场景。'))
       return
     }
     // Both scenarioLoaded and scenarioReady may acknowledge the same scene.
@@ -889,12 +996,11 @@ function onUnityMessage(message: UnityMessage) {
       try {
         initialScenarioPoses.value = reconcileInitialScenePoses(returnedPoses)
       } catch (error) {
-        scenarioReadyRunId.value = null
-        scenarioLoading.value = false
-        missionActionMessage.value = error instanceof Error ? error.message : String(error)
-        addLog(`shore scene readiness blocked: ${missionActionMessage.value}`)
+        const text = error instanceof Error ? error.message : String(error)
+        failSceneSetup(text)
         return
       }
+      sceneSetupError.value = ''
       addLog(`scenario initial poses: ${initialScenarioPoses.value.length}`)
       // Frame the validated preview only after Unity has created every
       // scenario object. Sending overview while loadScenario is still in
@@ -1049,6 +1155,7 @@ async function generateScenario() {
   // Every newly generated escort run uses the latest six-craft command profile,
   // including when restoring settings from an older session.
   if (isEscortAlgorithm.value) state.uavCount = state.usvCount = 3
+  if (isEscortAlgorithm.value && enemyIntentConfig.value.enabled) commandTargetCount.value = 2
   if (state.uavCount > 3 || state.usvCount > 3) {
     missionActionMessage.value = '原场景提供 3 个停机坪和 3 个岸边泊位；岸边出发模式下，无人机和无人艇数量各不得超过 3 台。'
     return
@@ -1076,6 +1183,7 @@ async function generateScenario() {
   pendingTerminalSequence.value = null
   pendingTerminalStatus.value = null
   missionActionMessage.value = ''
+  sceneSetupError.value = ''
   algorithmPrepared.value = false
   algorithmPreparePromise = null
   stopAlgorithmPolling()
@@ -1101,14 +1209,16 @@ async function generateScenario() {
     const prepared = await prepareExternalAlgorithm(true, [])
     if (state.runId !== generationRunId) return
     if (!prepared) {
-      scenarioLoading.value = false
-      missionActionMessage.value = algorithmPrepareError.value
+      failSceneSetup(algorithmPrepareError.value
         ? `护航权威首帧准备失败：${algorithmPrepareError.value}`
-        : '护航权威首帧未就绪，本次场景未加载。'
+        : '护航权威首帧未就绪，本次场景未加载。')
       return
     }
     try {
-      const frames = await fetchAlgorithmFrames(state.runId, 0)
+      const preparedFrame = currentAlgorithmFrame.value as AlgorithmRuntimeFrame | null
+      const frames = preparedFrame?.runId === state.runId && preparedFrame.sequence > 0
+        ? [preparedFrame] : await fetchAlgorithmFrames(state.runId, 0)
+      if (state.runId !== generationRunId) return
       const firstFrame = [...frames]
         .filter(frame => frame.sequence > 0)
         .sort((left, right) => left.sequence - right.sequence)[0]
@@ -1132,14 +1242,20 @@ async function generateScenario() {
       consumeTacticalEvents(firstFrame)
       addLog(`authoritative escort preview ready: sequence=${firstFrame.sequence}`)
     } catch (error) {
-      scenarioLoading.value = false
+      if (state.runId !== generationRunId) return
       algorithmPrepared.value = false
       algorithmPrepareError.value = error instanceof Error ? error.message : String(error)
-      missionActionMessage.value = `护航权威首帧获取失败：${algorithmPrepareError.value}`
+      failSceneSetup(`护航权威首帧获取失败：${algorithmPrepareError.value}`)
       return
     }
   }
   addLog(`loadScenario pending: runId=${state.runId}`)
+  clearTimeout(scenarioAckTimer)
+  scenarioAckTimer = window.setTimeout(() => {
+    if (state.runId === generationRunId && scenarioLoading.value) {
+      failSceneSetup('Unity 场景校验超过 20 秒，请重新生成场景。')
+    }
+  }, 20_000)
   send('loadScenario', {
     runtimeMode: 'VIRTUAL_SIMULATION',
     startFromShore: true,
@@ -1169,7 +1285,9 @@ function buildAlgorithmPrepareConfig(initialPoses: ScenarioInitialPose[]) {
     worldWidth: scenarioPlan.value.worldWidth,
     worldHeight: scenarioPlan.value.worldHeight,
     adaptiveMultiTarget: isEscortAlgorithm.value,
-    algorithmCommandProfile: isEscortAlgorithm.value ? 'escort-20261020' : undefined,
+    algorithmCommandProfile: isEscortAlgorithm.value ? 'escort-20261027' : undefined,
+    enemyIntent: isEscortAlgorithm.value && enemyIntentConfig.value.enabled
+      ? { ...enemyIntentConfig.value, excludedSessionIds: [...replaySessionHistory.value] } : undefined,
     singleDeviceControlEnabled: isSingleDeviceAlgorithm.value,
     startFromShore: true,
     escortStartAtBerth: isEscortAlgorithm.value,
@@ -1181,9 +1299,10 @@ function buildAlgorithmPrepareConfig(initialPoses: ScenarioInitialPose[]) {
     fleetOrigin: fleetOriginEnu,
     initialPoses,
     targetBehavior: 'MOVING',
-    previewEnabled: isCaptureAlgorithm.value,
+    previewEnabled: true,
     threatMinDistanceM: isCaptureAlgorithm.value ? 90 : 170,
     standaloneVirtualSimulation: true,
+    simulationPlaybackRate: simulationPlaybackRate.value,
     returnInfrastructure: returnInfrastructure.value,
   }
 }
@@ -1201,12 +1320,15 @@ function prepareExternalAlgorithm(
   algorithmPrepareError.value = ''
   algorithmPreparePromise = (async () => {
     try {
-      await prepareAlgorithmRun(
+      const prepared = await prepareAlgorithmRun(
         prepareRunId,
         state.algorithm,
         buildAlgorithmPrepareConfig(initialPoses),
       )
       if (state.runId !== prepareRunId) return false
+      if (prepared.latestFrame?.runId === prepareRunId && prepared.latestFrame.sequence > 0) {
+        currentAlgorithmFrame.value = prepared.latestFrame
+      }
       algorithmPrepared.value = true
       registeredVoiceRunId.value = prepareRunId
       // PREVIEW keeps producing frames after prepare. Start at zero so the
@@ -1214,7 +1336,7 @@ function prepareExternalAlgorithm(
       // skipping directly to the latest sequence number reported by status.
       state.sequence = 0
       addLog(`algorithm prepared: ${state.algorithm} runId=${prepareRunId}`)
-      if (isCaptureAlgorithm.value) startAlgorithmPolling()
+      startAlgorithmPolling()
       return true
     } catch (error) {
       algorithmPrepared.value = false
@@ -1227,6 +1349,50 @@ function prepareExternalAlgorithm(
     }
   })()
   return algorithmPreparePromise
+}
+
+const flightCommandBusy = ref(false)
+const flightCommandMessage = ref('')
+const flightLabels = ['起飞', '悬停', '降落']
+const flightStandby = computed(() => missionMetrics.value.startupState === 'standby')
+async function prepareFlightCommand(uav: number, action: number) {
+  if (flightCommandBusy.value || !props.active || !isEscortAlgorithm.value) return
+  flightCommandBusy.value = true
+  flightCommandMessage.value = ''
+  try {
+    if (!algorithmPrepared.value && !await prepareExternalAlgorithm()) throw new Error('算法尚未准备就绪')
+    const runtime = (await fetchVoiceContexts()).find(item => String(item.algorithmRunId) === String(state.runId))
+    if (!runtime) throw new Error('未找到当前运行实例')
+    const requestId = crypto.randomUUID()
+    const parsed = await interpretVoiceText({ requestId, text: `执行第${21 + (uav - 1) * 3 + action}号指令`, locale: 'zh-CN',
+      allowedActions: ['START', 'PAUSE', 'RESUME', 'STOP'], availableDeviceCodes: ['UAV-001', 'UAV-002', 'UAV-003', 'USV-001', 'USV-002', 'USV-003'],
+      runtimeContext: { runtimeRef: runtime.runtimeRef, runtimeGeneration: runtime.runtimeGeneration, contextVersion: runtime.contextVersion } })
+    if (parsed.status !== 'CANDIDATE' || parsed.action !== 'ALGORITHM_PRESET') throw new Error('飞行准备指令解析失败')
+    const proposal = await createVoiceProposal({ runtimeRef: runtime.runtimeRef, runtimeGeneration: runtime.runtimeGeneration,
+      expectedContextVersion: runtime.contextVersion, intent: 'ALGORITHM_PRESET' }, crypto.randomUUID(), requestId)
+    const confirmation = await confirmVoiceProposal(proposal.proposalId,
+      { expectedPlanVersion: proposal.planVersion, expectedPlanHash: proposal.planHash }, crypto.randomUUID())
+    for (let attempt = 0; attempt < 40; attempt++) {
+      const execution = await fetchVoiceExecution(confirmation.execution.executionId)
+      if (execution.state === 'SUCCEEDED') { flightCommandMessage.value = `UAV-00${uav} ${flightLabels[action]}指令已执行`; return }
+      if (['FAILED', 'REJECTED', 'INVALIDATED', 'EXPIRED'].includes(execution.state)) throw new Error(execution.errorCode ?? '指令执行失败')
+      await new Promise(resolve => window.setTimeout(resolve, 200))
+    }
+    throw new Error('回执等待超时，请核对当前状态')
+  } catch (error) { flightCommandMessage.value = error instanceof Error ? error.message : String(error) }
+  finally { flightCommandBusy.value = false }
+}
+function handleEscortKey(event: KeyboardEvent) {
+  const target = event.target as HTMLElement | null
+  if (!props.active || !isEscortAlgorithm.value || event.repeat || event.ctrlKey || event.metaKey || event.altKey
+    || target?.closest('input, textarea, select, [contenteditable="true"]')) return
+  if (event.key.toLowerCase() === 'h' && !missionActionDisabled.value && !flightCommandBusy.value) { event.preventDefault(); void startMission() }
+}
+function handleEscortFrameKey(event: MessageEvent) {
+  if (event.origin !== window.location.origin || event.data?.type !== 'escortHotkey') return
+  const frame = document.querySelector<HTMLIFrameElement>('iframe[src*="/unity-virtual-fleet/index.html"]')
+  if (event.source !== frame?.contentWindow || !props.active || !isEscortAlgorithm.value || missionActionDisabled.value || flightCommandBusy.value) return
+  void startMission()
 }
 
 async function startMission() {
@@ -1332,6 +1498,18 @@ function toggleWebglExpanded() {
   webglExpanded.value = !webglExpanded.value
 }
 
+function exitExpandedView() {
+  webglExpanded.value = false
+  void nextTick(() => expandButton.value?.focus())
+}
+
+function handleExpandedEscape(event: KeyboardEvent) {
+  if (event.key === 'Escape' && webglExpanded.value && props.active) {
+    event.preventDefault()
+    exitExpandedView()
+  }
+}
+
 async function stopMission() {
   pendingTerminalSequence.value = null
   pendingTerminalStatus.value = null
@@ -1354,6 +1532,7 @@ async function resetMission() {
   commandCameraDirector.cancel()
   commandReturnCamera = null
   clearTimeout(recoveryTimer)
+  clearTimeout(scenarioAckTimer)
   clearTacticalNotices()
   savedScenario = null
   latestPoseBatch = null
@@ -1381,6 +1560,8 @@ async function resetMission() {
   registeredVoiceRunId.value = null
   initialScenarioPoses.value = []
   scenarioReadyRunId.value = null
+  scenarioLoading.value = false
+  sceneSetupError.value = ''
   selectedDevice.value = ''
   cameraFollowDevice.value = ''
   addLog('missionReset: 清理算法、轨迹和 Unity 运行实例')
@@ -1488,7 +1669,7 @@ async function pollAlgorithmFrame() {
     || Date.now() < nextFramePollAt
     || (
       state.mission !== 'RUNNING'
-      && !(isCaptureAlgorithm.value && state.mission === 'STOPPED')
+      && !(state.mission === 'STOPPED')
     )
     || !algorithmPrepared.value
     || !unityReady.value
@@ -1703,6 +1884,7 @@ watch(() => ({
 
 onActivated(() => { cameraViewActive.value = true })
 onDeactivated(() => {
+  webglExpanded.value = false
   // Do not leave a temporary close-up active in the cached Unity renderer.
   if (commandFocusActive.value && unityReady.value) requestCommandCamera('restoreCommandCamera')
   cameraViewActive.value = false
@@ -1766,6 +1948,9 @@ watch(
 window.addEventListener('pagehide', persistRuntimeRecovery)
 
 onMounted(() => {
+  window.addEventListener('keydown', handleEscortKey)
+  window.addEventListener('keydown', handleExpandedEscape)
+  window.addEventListener('message', handleEscortFrameKey)
   if (!controlDrawer.value || typeof ResizeObserver === 'undefined') return
   // In the stacked layout, controls can move the stage without resizing it.
   // Observe the whole console so folded cards and new voice receipts both align the persistent renderer.
@@ -1778,6 +1963,10 @@ onMounted(() => {
 })
 
 onBeforeUnmount(() => {
+  clearTimeout(scenarioAckTimer)
+  window.removeEventListener('keydown', handleEscortKey)
+  window.removeEventListener('keydown', handleExpandedEscape)
+  window.removeEventListener('message', handleEscortFrameKey)
   window.removeEventListener('pagehide', persistRuntimeRecovery)
   window.clearTimeout(panelTransitionTimer)
   controlDrawerObserver?.disconnect()
@@ -1843,6 +2032,18 @@ watch((): WorkspaceHeaderState => ({
           >
             <Teleport defer to="#shared-workspace-console-content" :disabled="!props.sharedShell">
               <div v-show="props.active || !props.sharedShell" class="workspace-console-content simulation-console-content">
+          <div v-if="isEscortAlgorithm && flightStandby" class="vf-flight-preparation" aria-label="无人机飞行准备">
+            <strong>无人机飞行准备</strong><p>列队准备：无人机可垂直起飞、悬停或降落；按 H 或点击编队护航后全体组队出发。</p>
+            <div v-for="uav in 3" :key="uav">
+              <strong>UAV-00{{ uav }}</strong>
+              <button v-for="(label, action) in flightLabels" :key="label" class="vf-button" type="button"
+                :disabled="flightCommandBusy" @click="prepareFlightCommand(uav, action)">{{ label }}</button>
+            </div>
+            <p v-if="flightCommandMessage" role="status">{{ flightCommandMessage }}</p>
+          </div>
+
+            <EnemyIntentPanel v-if="isEscortAlgorithm" v-model="enemyIntentConfig"
+              :metrics="missionMetrics" :locked="sceneLocked || scenarioLoading" />
             <details class="vf-voice-config vf-scenario-config task-console-section">
               <summary>
                 <span class="task-console-section-title"><AudioLines :size="16" />语音控制</span>
@@ -1876,7 +2077,7 @@ watch((): WorkspaceHeaderState => ({
                 </label>
                 <p class="vf-description">{{ algorithmDescription }}</p>
                 <label v-if="isEscortAlgorithm">敌船数量
-                  <select v-model.number="commandTargetCount" :disabled="sceneLocked"><option :value="1">1 艘</option><option :value="2">2 艘</option></select>
+                  <select v-model.number="commandTargetCount" :disabled="sceneLocked || enemyIntentConfig.enabled"><option :value="1">1 艘</option><option :value="2">2 艘</option></select>
                 </label>
                 <div class="vf-plan-summary">
                   <strong v-if="isEscortAlgorithm">{{ scenarioPlan.protectedCount }} 护航目标 · {{ scenarioPlan.threatCount }} 敌船</strong>
@@ -1945,6 +2146,10 @@ watch((): WorkspaceHeaderState => ({
             {{ frameConnectionError }}
             <button v-if="frameFailures > 0" type="button" @click="nextFramePollAt = 0; pollAlgorithmFrame()">立即查询</button>
           </p>
+        <Teleport to="body">
+          <button v-if="webglExpanded && props.active" type="button" class="vf-exit-expanded"
+            @click="exitExpandedView"><Minimize2 :size="17" />返回原页面</button>
+        </Teleport>
         <section class="vf-stage-panel" :class="{ expanded: webglExpanded }">
           <div class="vf-stage-top-source">
           <Teleport defer to="#shared-workspace-toolbar-content" :disabled="!props.sharedShell">
@@ -1956,7 +2161,7 @@ watch((): WorkspaceHeaderState => ({
             </div>
             <div class="vf-stage-actions">
               <strong class="vf-algorithm-name">{{ isEscortAlgorithm ? '智能粒球仿真护航' : 'GB-SFLA-CS 协同围捕' }}</strong>
-              <button class="vf-expand" type="button" :aria-label="webglExpanded ? '还原画面' : '放大画面'" @click="toggleWebglExpanded">
+              <button ref="expandButton" class="vf-expand" type="button" :aria-label="webglExpanded ? '还原画面' : '放大画面'" @click="toggleWebglExpanded">
                 <Minimize2 v-if="webglExpanded" :size="16" />
                 <Maximize2 v-else :size="16" />
                 <span>{{ webglExpanded ? '退出放大' : '放大画面' }}</span>
@@ -1965,8 +2170,17 @@ watch((): WorkspaceHeaderState => ({
           </div>
           <div class="vf-view-toolbar">
             <div class="vf-command-actions">
-              <button class="vf-button success" type="button" :title="state.mission === 'PAUSED' ? '继续任务' : '开始任务'" :disabled="missionActionDisabled" @click="startMission">
-                <Play :size="15" /> <span>{{ algorithmPreparing ? '准备中' : state.mission === 'PAUSED' ? '继续' : '开始' }}</span>
+              <label class="vf-playback-control" title="即时调整演示播放速度">
+                <span>演示速度</span>
+                <select :value="simulationPlaybackRate" aria-label="仿真演示速度"
+                  :disabled="scenarioLoading || playbackRateUpdating" @change="changePlaybackRate">
+                  <option :value="1">1×</option><option :value="2">2×</option><option :value="4">4×</option>
+                  <option :value="8">8× 快速演示</option>
+                  <option :value="16">16×</option><option :value="32">32×</option>
+                </select>
+              </label>
+              <button class="vf-button success" type="button" :title="state.mission === 'PAUSED' ? '继续任务' : isEscortAlgorithm ? '编队护航（H）' : '开始任务'" :disabled="missionActionDisabled || flightCommandBusy" @click="startMission">
+                <Play :size="15" /> <span>{{ algorithmPreparing ? '准备中' : state.mission === 'PAUSED' ? '继续' : isEscortAlgorithm ? '编队护航（H）' : '开始' }}</span>
               </button>
               <button class="vf-button" type="button" title="暂停任务" :disabled="state.mission !== 'RUNNING'" @click="pauseMission"><Pause :size="15" /><span>暂停</span></button>
               <button class="vf-button danger" type="button" title="停止任务" :disabled="state.mission === 'STOPPED'" @click="stopMission"><CircleStop :size="15" /><span>停止</span></button>
@@ -1980,6 +2194,11 @@ watch((): WorkspaceHeaderState => ({
               <button type="button" aria-label="全局视角" title="全局观察无人机与无人艇" :class="{ active: cameraMode === 'overview' }" :aria-pressed="cameraMode === 'overview'" :disabled="!cameraControlsReady" @click="setOverviewCamera"><Globe2 :size="15" /><span>全局视角</span></button>
               <small class="vf-camera-status" :class="{ error: cameraFeedback }" role="status" aria-live="polite">{{ cameraStatus }}</small>
             </div>
+          </div>
+          <div v-if="sceneSetupStatus" class="vf-scene-status" :class="{ error: sceneSetupError }" role="status">
+            <span>{{ sceneSetupStatus }}</span>
+            <button v-if="sceneSetupError && unityReady && !recoveringScene" type="button"
+              class="vf-button" :disabled="sceneLocked || scenarioLoading" @click="generateScenario">重新生成</button>
           </div>
           </div>
           </Teleport>
@@ -2034,6 +2253,13 @@ watch((): WorkspaceHeaderState => ({
 </template>
 
 <style scoped>
+.vf-scene-status { display: flex; align-items: center; gap: 8px; padding: 4px 10px; color: #a6dfd2; font-size: 11px; }
+.vf-scene-status.error { color: #ffd1a1; }
+.vf-playback-control { display: flex; align-items: center; gap: 5px; color: #b2d7d2; font-size: 11px; white-space: nowrap; }
+.vf-playback-control select { padding: 5px; color: #8bf2d7; background: #0c2b31; border: 1px solid #37636a; border-radius: 5px; }
+.vf-flight-preparation { display: flex; flex-wrap: wrap; gap: 6px 16px; padding: 8px 12px; border-bottom: 1px solid #24454b; font-size: 12px; }
+.vf-flight-preparation p { width: 100%; margin: 0; color: #a5c9cc; }
+.vf-flight-preparation > div { display: flex; align-items: center; gap: 6px; }
 .workspace-embedded-root { width: 100%; height: 100%; min-width: 0; min-height: 0; }
 .workspace-console-content { display: flex; min-width: 0; flex-direction: column; gap: 10px; }
 .simulation-toolbar-content {
@@ -2157,6 +2383,9 @@ watch((): WorkspaceHeaderState => ({
 .vf-stage-actions { display: flex; align-items: center; gap: 10px; }
 .vf-expand { display: inline-flex; align-items: center; justify-content: center; flex-shrink: 0; gap: 6px; min-height: 30px; padding: 0 9px; color: #dff8f4; background: #092027; border: 1px solid rgba(108,228,213,.3); border-radius: 4px; cursor: pointer; }
 .vf-stage-panel.expanded { position: fixed; inset: 10px; z-index: 2100; display: flex; flex-direction: column; background: #031015; box-shadow: 0 0 0 100vmax rgba(0,0,0,.82); }
+.vf-exit-expanded { position: fixed; top: 20px; right: 20px; z-index: 2205; display: flex; align-items: center; gap: 7px; min-height: 40px; padding: 8px 14px; border: 1px solid #70d4c4; border-radius: 6px; background: #103c40; color: #e2fff7; font: inherit; font-size: 14px; cursor: pointer; box-shadow: 0 3px 14px #0008; }
+.vf-exit-expanded:hover { background: #1a5256; }
+.vf-exit-expanded:focus-visible { outline: 2px solid #a6fff2; outline-offset: 3px; }
 .vf-stage-panel.expanded .vf-unity-stage { flex: 1; min-height: 0; }
 .vf-stage-panel.expanded .vf-unity-stage :deep(.unity-webgl-panel) { height: 100%; }
 .vf-target-legend { position: absolute; z-index: 12; top: 62px; left: 12px; display: flex; gap: 7px; padding: 6px 8px; color: #b9d5d2; pointer-events: none; background: rgba(3,16,21,.78); border: 1px solid rgba(108,228,213,.18); border-radius: 5px; backdrop-filter: blur(4px); }

@@ -136,6 +136,10 @@ async function logout() {
           <Route :size="18" />
           <span class="console-nav-label">协同态势</span>
         </RouterLink>
+        <RouterLink class="nav-item" active-class="active" to="/ground-station" title="地面站" aria-label="地面站">
+          <Plane :size="18" />
+          <span class="console-nav-label">地面站</span>
+        </RouterLink>
         <RouterLink class="nav-item" active-class="active" to="/vision" title="光电视觉">
           <Camera :size="18" />
           <span class="console-nav-label">光电视觉</span>

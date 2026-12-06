@@ -10,6 +10,7 @@ import { useMonitoringStore } from '@/stores/monitoring'
 const navigation = [
   ['/', '系统总览'],
   ['/situation', '协同态势'],
+  ['/ground-station', '地面站'],
   ['/vision', '光电视觉'],
   ['/situational-awareness', '态势感知'],
   ['/radar', '雷达态势'],

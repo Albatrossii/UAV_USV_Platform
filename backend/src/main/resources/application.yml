@@ -35,6 +35,12 @@ management:
 app:
   san60:
     service-url: ${SAN60_SERVICE_URL:http://127.0.0.1:8775}
+  ground-station:
+    enabled: ${GROUND_STATION_ENABLED:false}
+    control-enabled: ${GROUND_STATION_CONTROL_ENABLED:false}
+    mission-read-enabled: ${GROUND_STATION_MISSION_READ_ENABLED:false}
+    gateway-url: ${GROUND_STATION_GATEWAY_URL:http://127.0.0.1:18089}
+    token: ${GROUND_STATION_TOKEN:}
   gimbal-camera:
     enabled: ${APP_GIMBAL_CAMERA_ENABLED:false}
     gateway-url: ${APP_GIMBAL_CAMERA_GATEWAY_URL:}

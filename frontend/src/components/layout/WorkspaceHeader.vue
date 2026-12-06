@@ -1,20 +1,21 @@
 <script setup lang="ts">
 import type { WorkspaceHeaderState } from './workspaceHeader'
 
-defineProps<{
-  activeWorkspace: 'overview' | 'simulation'
+withDefaults(defineProps<{
+  activeWorkspace?: 'overview' | 'simulation'
+  showWorkspaceSwitch?: boolean
   state: WorkspaceHeaderState
-}>()
+}>(), { showWorkspaceSwitch: true })
 </script>
 
 <template>
-  <header class="workspace-header" aria-label="工作空间状态">
+  <header class="workspace-header" :class="{ 'workspace-header-standalone': !showWorkspaceSwitch }" aria-label="工作空间状态">
     <div class="workspace-observer">
       <strong>当前观察设备</strong>
       <span>{{ state.deviceCode || '—' }}</span>
       <small>{{ state.deviceContext }}</small>
     </div>
-    <nav class="workspace-switch" aria-label="工作空间切换">
+    <nav v-if="showWorkspaceSwitch" class="workspace-switch" aria-label="工作空间切换">
       <RouterLink
         :to="{ name: 'dashboard' }"
         :class="{ active: activeWorkspace === 'overview' }"
@@ -64,11 +65,13 @@ defineProps<{
 .workspace-link-status .online i { background: #6ce4d5; box-shadow: 0 0 8px rgba(108, 228, 213, .4); }
 .workspace-link-status .info { color: #67cce8; }
 .workspace-link-status .info i { background: #39c7ea; }
+.workspace-header-standalone { grid-template-columns: minmax(0, 1fr) auto; }
 @container workspace (max-width: 1100px) {
   .workspace-header { height: 72px; grid-template-columns: minmax(0, 1fr) auto; gap: 4px 10px; }
   .workspace-observer { gap: 7px; }
   .workspace-observer strong { font-size: 11px; }
   .workspace-link-status { grid-column: 1 / -1; justify-content: flex-end; }
+  .workspace-header-standalone .workspace-link-status { grid-column: auto; }
 }
 @container workspace (max-width: 600px) {
   .workspace-header { height: 112px; grid-template-columns: minmax(0, 1fr); gap: 5px; padding: 7px 10px; }
@@ -77,5 +80,6 @@ defineProps<{
   .workspace-switch a { min-height: 30px; padding-block: 5px; }
   .workspace-link-status { justify-content: center; gap: 4px 10px; }
   .workspace-link-status b { font-size: 10px; }
+  .workspace-header-standalone { height: auto; min-height: 72px; grid-template-columns: minmax(0, 1fr); }
 }
 </style>

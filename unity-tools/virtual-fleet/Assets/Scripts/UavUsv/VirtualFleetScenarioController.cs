@@ -28,6 +28,7 @@ namespace UavUsv
             if (!fleetManager)
                 fleetManager = GetComponent<VirtualFleetManager>();
             simulationBootstrap = GetComponent<SimulationBootstrap>();
+            gameObject.AddComponent<VirtualFleetTargetView>().Initialize(this);
         }
 
         public void Bind(VirtualFleetManager manager)

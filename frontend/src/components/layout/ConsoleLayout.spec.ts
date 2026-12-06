@@ -10,7 +10,7 @@ const SIDEBAR_STORAGE_KEY = 'uav-usv:sidebar-collapsed'
 async function mountLayout(props: Partial<InstanceType<typeof ConsoleLayout>['$props']> = {}) {
   const router = createRouter({
     history: createMemoryHistory(),
-    routes: ['/', '/situation', '/vision', '/situational-awareness', '/radar', '/devices'].map((path) => ({
+    routes: ['/', '/situation', '/vision', '/situational-awareness', '/radar', '/devices', '/ground-station'].map((path) => ({
       path,
       component: { template: '<div />' },
     })),
@@ -94,7 +94,7 @@ describe('ConsoleLayout sidebar visibility', () => {
     expect(wrapper.classes()).toContain('sidebar-collapsed')
     expect(wrapper.find('.console-topbar').exists()).toBe(false)
     expect(wrapper.findAll('.console-nav-label').map((item) => item.text())).toEqual([
-      '系统总览', '协同态势', '光电视觉', '态势感知', '雷达态势', '设备管理',
+      '系统总览', '协同态势', '地面站', '光电视觉', '态势感知', '雷达态势', '设备管理',
     ])
     expect(wrapper.get('.console-sidebar-user').text()).toContain('admin')
     expect(wrapper.get('.console-sidebar-footer button').attributes('aria-label')).toBe('退出登录')

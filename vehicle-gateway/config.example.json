@@ -1,0 +1,12 @@
+{
+  "udpBind": "127.0.0.1",
+  "udpPort": 14555,
+  "httpBind": "127.0.0.1",
+  "httpPort": 18089,
+  "sourceSystem": 254,
+  "sourceComponent": 190,
+  "devices": [
+    {"deviceCode":"uav-01","systemId":1,"componentId":1,"type":"UAV","peerHost":"127.0.0.1","peerPort":14551,"commands":[],"missionReadEnabled":false,"videoUrl":""},
+    {"deviceCode":"usv-01","systemId":6,"componentId":1,"type":"USV","peerHost":"127.0.0.1","peerPort":14556,"commands":[],"missionReadEnabled":false,"videoUrl":""}
+  ]
+}
