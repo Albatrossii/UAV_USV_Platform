@@ -400,7 +400,7 @@ function updateNetworkAvailability() {
   networkAvailable.value = navigator.onLine
   if (networkAvailable.value) return
   showPlanningMap()
-  if (basemap.value === 'street') {
+  if (basemap.value === 'street' || basemap.value === 'satellite') {
     if (offlineMap.value) centerOfflineMap()
     else setBasemap('overview')
   }
@@ -500,6 +500,7 @@ onMounted(() => {
   measure()
   resetView()
   if (props.defaultSatellite && networkAvailable.value) {
+    mapTouched = true
     setBasemap('satellite')
     setCamera(projectMapCoordinate({ lat: 29.5346, lon: 106.6065 }), 17)
   }

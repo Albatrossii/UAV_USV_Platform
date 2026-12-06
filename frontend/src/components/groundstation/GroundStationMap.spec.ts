@@ -98,36 +98,38 @@ describe('ground-station map', () => {
     wrapper.unmount()
   })
 
-  it('shows the satellite frame inline by default and switches to the coordinate map for editing', async () => {
+  it('keeps satellite tiles and editable coordinates together even when an offline package is installed', async () => {
     useManifest(localManifest)
     const wrapper = mount(GroundStationMap, {
       props: {
         defaultSatellite: true,
         tool: 'pan',
-        features: [{ id: 'draft-point', kind: 'route', label: '现有航点', coordinates: [{ lat: 31.2304, lon: 121.4737 }] }],
+        features: [{ id: 'draft-point', kind: 'route', label: '现有航点', coordinates: [{ lat: 29.5346, lon: 106.6065 }] }],
       },
     })
     await flushPromises()
     const picker = wrapper.get<HTMLSelectElement>('select[aria-label="地图底图"]')
-    const frame = wrapper.get('.ground-map > iframe[title="重庆南岸卫星影像"]')
     expect(picker.element.value).toBe('satellite')
-    expect(frame.attributes('src')).toContain('maptype=satellite')
+    expect(wrapper.get('.map-tile').attributes('src')).toContain('services.arcgisonline.com/')
     expect(wrapper.find('dialog').exists()).toBe(false)
-    expect(wrapper.find('.map-coordinates').exists()).toBe(false)
-    expect(wrapper.find('.map-marker').exists()).toBe(false)
-    expect(wrapper.find('.map-tile').exists()).toBe(false)
+    expect(wrapper.find('iframe').exists()).toBe(false)
+    expect(wrapper.find('.map-coordinates').exists()).toBe(true)
+    expect(wrapper.find('.map-marker').exists()).toBe(true)
 
     await wrapper.setProps({ tool: 'waypoint' })
     expect(wrapper.find('iframe').exists()).toBe(false)
-    expect(picker.element.value).toBe('offline')
-    expect(wrapper.get('.map-tile').attributes('src')).toMatch(/^\/ground-station\/offline-map\/tiles\//)
+    expect(picker.element.value).toBe('satellite')
+    expect(wrapper.get('.map-tile').attributes('src')).toContain('services.arcgisonline.com/')
     expect(wrapper.find('button[aria-label="现有航点"]').exists()).toBe(true)
     expect(wrapper.emitted('place')).toBeUndefined()
+    await wrapper.get('.ground-map').trigger('keydown', { key: 'Enter' })
+    const placed = wrapper.emitted('place')?.[0]?.[0] as { lat: number; lon: number }
+    expect(placed.lat).toBeCloseTo(29.5346)
+    expect(placed.lon).toBeCloseTo(106.6065)
 
     await wrapper.setProps({ tool: 'pan' })
-    expect(picker.element.value).toBe('offline')
-    await picker.setValue('satellite')
-    await wrapper.get('button.map-planning-open').trigger('click')
+    expect(picker.element.value).toBe('satellite')
+    await picker.setValue('offline')
     expect(picker.element.value).toBe('offline')
     expect(wrapper.find('.ground-map > iframe').exists()).toBe(false)
     wrapper.unmount()
@@ -139,7 +141,8 @@ describe('ground-station map', () => {
     const wrapper = mount(GroundStationMap, { props: { defaultSatellite: true, features: [], tool: 'pan' } })
     await flushPromises()
     const picker = wrapper.get<HTMLSelectElement>('select[aria-label="地图底图"]')
-    expect(wrapper.find('iframe').exists()).toBe(true)
+    expect(picker.element.value).toBe('satellite')
+    expect(wrapper.get('.map-tile').attributes('src')).toContain('services.arcgisonline.com/')
 
     connection.mockReturnValue(false)
     window.dispatchEvent(new Event('offline'))
@@ -153,6 +156,8 @@ describe('ground-station map', () => {
     await nextTick()
     expect(picker.element.value).toBe('offline')
     expect(wrapper.get<HTMLOptionElement>('option[value="satellite"]').element.disabled).toBe(false)
+    await picker.setValue('satellite')
+    expect(wrapper.get('.map-tile').attributes('src')).toContain('services.arcgisonline.com/')
     wrapper.unmount()
   })
 

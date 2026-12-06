@@ -32,7 +32,7 @@ describe('ConsoleLayout sidebar visibility', () => {
   it('preserves the default sidebar, header, actions and page content on other pages', async () => {
     const wrapper = await mountLayout()
     expect(wrapper.find('.console-sidebar').exists()).toBe(true)
-    expect(wrapper.findAll('.console-navigation a')).toHaveLength(6)
+    expect(wrapper.findAll('.console-navigation a')).toHaveLength(7)
     expect(wrapper.classes()).not.toContain('sidebar-hidden')
     expect(wrapper.classes()).not.toContain('sidebar-collapsed')
     expect(wrapper.classes()).not.toContain('workspace-navigation')

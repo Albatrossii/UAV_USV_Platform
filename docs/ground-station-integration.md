@@ -35,7 +35,7 @@ QGC 包可选择 `Bing Hybrid`（`hybrid`）、`Bing Satellite`（`satellite`）
 
 导入会将原始影像及清单放到 `frontend/public/ground-station/offline-map/`。开发环境刷新地面站即可读取，已有构建需要重新构建前端，或在前端静态服务目录部署同样的 `ground-station/offline-map/`。地图包数据默认留在本机，Git 忽略该目录。应在具备地图包授权的内网或本机部署中提供这些文件。
 
-联网打开地面站时，主地图默认使用高德官方网页嵌入显示重庆南岸卫星实景，双击地图可放大。点击「切换规划地图」或选用航点工具可进入坐标地图。通过左上角底图菜单可再次选择卫星实景或全球卫星概览。菜单仅在安装有效离线包时显示对应的区域图层。[高德嵌入地图视野](https://lbs.amap.com/api/uri-api/guide/embedded-map/map-view)
+联网打开地面站时，主地图默认使用 ArcGIS World Imagery 卫星瓦片，初始视野位于重庆南岸。卫星影像与航点共用坐标地图，可直接选择航点工具编辑，无需切换到嵌入网页。通过左上角底图菜单切换卫星实景、全球概览和已安装的离线区域图层。断网后在线底图退回离线地图或全球概览，恢复网络后可重新选择卫星实景。
 
 在线街道图层默认从 OpenStreetMap 按当前视野请求。有内部底图服务时，通过 `VITE_GROUND_STATION_XYZ_TILES` 设置 `{z}/{x}/{y}` 模板，通过 `VITE_GROUND_STATION_XYZ_ATTRIBUTION` 标注来源，然后重启或重新构建前端。[OpenStreetMap 瓦片使用政策](https://operations.osmfoundation.org/policies/tiles/)
 
