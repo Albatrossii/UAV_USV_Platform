@@ -139,8 +139,13 @@ class CommandEscortAdapter(AlgorithmAdapter):
             return np.linalg.norm(point - start - fraction * delta)
 
         left, right, bottom, top = layout.shore_bounds
+        # The forward-scout scene uses one protected vessel and a delayed
+        # hostile spawn. Keep its initial escort vessel farther out from the
+        # island: the current Unity sea build safety-holds the 70 m staging
+        # position, so scene acknowledgement never enables mission start.
+        staging_distance = 140 if self.config.get("forwardScout") is True else 70
         for offset in (0, 40, -40, 65, -65, 90, -90):
-            candidate = berth + direction * 70 + sideways * offset
+            candidate = berth + direction * staging_distance + sideways * offset
             # The original scene's seaward side, outside the pad rectangle
             # and the swept berth approach corridors (including hull margin).
             shore_clearance = (left - candidate[0] if direction[0] < 0 else candidate[0] - right) \
