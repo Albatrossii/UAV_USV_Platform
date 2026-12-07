@@ -1,16 +1,38 @@
 <script setup lang="ts">
-import { nextTick, onBeforeUnmount, onMounted, reactive, watch } from 'vue'
+import { nextTick, onBeforeUnmount, onMounted, reactive, shallowRef, watch } from 'vue'
 import SimulationUnityWebglPanel from './SimulationUnityWebglPanel.vue'
+import EnemyIntentTelemetry from '@/components/monitoring/EnemyIntentTelemetry.vue'
 import { simulationRuntime, setTacticalNoticesVisible } from '@/composables/simulationRuntime'
+import { readUnityTargetView, showsEnemyTracks, type UnityTargetView } from '@/utils/enemyIntentPresentation'
+import type { UnityWindowMessage } from '@/utils/unityWebglProtocol'
 
 const props = defineProps<{ active: boolean }>()
 const panel = simulationRuntime.panel
+const targetView = shallowRef<UnityTargetView | null>(null)
 const frameStyle = reactive({ left: '-10000px', top: '0px', width: '1280px', height: '720px', zIndex: '20' })
 let viewport: HTMLElement | null = null
 let observer: ResizeObserver | null = null
 let animationFrame = 0
 let settleTimer = 0
 let trackUntil = 0
+
+function receiveUnityMessage(message: UnityWindowMessage) {
+  if (message.type !== 'virtualFleetTargetView') {
+    simulationRuntime.events?.message(message)
+    return
+  }
+  const frame = simulationRuntime.frame.value
+  if (!frame || !showsEnemyTracks(frame)) return
+  const view = readUnityTargetView(message.payload)
+  if (!view || view.runId !== frame.runId) return
+  if (targetView.value?.runId === view.runId && view.sample <= targetView.value.sample) return
+  targetView.value = view
+}
+
+function onUnityLoading() {
+  targetView.value = null
+  simulationRuntime.events?.loading()
+}
 
 function align() {
   const target = props.active
@@ -89,9 +111,12 @@ onBeforeUnmount(() => {
   <div class="simulation-runtime-host" :class="{ active }" :style="frameStyle" :inert="!active">
     <SimulationUnityWebglPanel ref="panel"
       @unity-ready="simulationRuntime.events?.ready()"
-      @unity-loading="simulationRuntime.events?.loading()"
-      @unity-message="simulationRuntime.events?.message($event)"
+      @unity-loading="onUnityLoading"
+      @unity-message="receiveUnityMessage"
       @unity-error="simulationRuntime.events?.error($event)" />
+    <EnemyIntentTelemetry v-if="active && !simulationRuntime.recovering.value"
+      :frame="simulationRuntime.frame.value" :mission-state="simulationRuntime.missionState.value"
+      :track-history="simulationRuntime.enemyTracks.value" :target-view="targetView" />
     <div class="tactical-notice-stack" role="status" aria-live="polite" aria-atomic="true">
       <Transition name="tactical-strip" mode="out-in">
       <article

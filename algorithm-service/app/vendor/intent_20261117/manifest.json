@@ -1,0 +1,10 @@
+{
+  "archive": "GBCSSFLA+意图识别26-11-17.rar",
+  "archiveSha256": "09105d21f8d1323afdd1b517f6d778b273d58621f96f80acd1c9c6f36ade9ab5",
+  "files": {
+    "double_45_best_model.pt": "20d0e1a3f54cbaee56d4f48903f50c434f69b769f5ac5c7e79c03d56f1bbf0f0",
+    "GBCSSFLA.py": "08f3d1681432f5b9dc87cf64f750fca992093a3d619d2649fdf256c281bf7643",
+    "double_45_transformer.py": "1f74f8e5899ca1ebc7bd556f066c2b3a7e707edf36246f2e5243fdaa677e423f",
+    "double_45_146frames.csv": "4f03f3447ed5a781a2a0fc9f4b473072a914f4fcfb6944cef71685d82d7db85e"
+  }
+}

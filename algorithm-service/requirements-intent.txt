@@ -1,0 +1,4 @@
+# Optional enemy trajectory recognition; existing runs do not import PyTorch.
+-r requirements.txt
+torch>=2.6
+pandas>=2.2.3

@@ -2,6 +2,7 @@ import {
   issueRuntimeCommand,
   type RuntimeCommandPayload,
   type RuntimeCommandResult,
+  type RuntimeCommandStatus,
   type VehicleCommandType,
 } from '@/api/runtimeControl'
 
@@ -9,6 +10,12 @@ export type SingleDeviceCommand = Omit<RuntimeCommandPayload, 'commandType' | 'd
   commandType: VehicleCommandType
   deviceCode: string
 }
+
+export const OVERVIEW_RUNTIME_INSTANCE_ID = 'overview-unity-01'
+
+const terminalStatuses = new Set<RuntimeCommandStatus>([
+  'SUCCEEDED', 'REJECTED', 'FAILED', 'TIMEOUT', 'CANCELLED', 'EXPIRED',
+])
 
 /** Send one typed vehicle command to exactly one target through the existing command API. */
 export function issueSingleDeviceCommand(command: SingleDeviceCommand): Promise<RuntimeCommandResult> {
@@ -21,4 +28,29 @@ export function issueSingleDeviceCommand(command: SingleDeviceCommand): Promise<
   }
 
   return issueRuntimeCommand({ ...command, deviceCode })
+}
+
+export async function issueOverviewDeviceCommand(
+  command: { commandType: VehicleCommandType; deviceCode: string; label: string },
+  waitForCommandResult: (commandKey: string, timeoutMs: number) => Promise<string>,
+): Promise<RuntimeCommandStatus> {
+  try {
+    const result = await issueSingleDeviceCommand({
+      commandType: command.commandType,
+      deviceCode: command.deviceCode,
+      payload: JSON.stringify({ source: 'SYSTEM_OVERVIEW' }),
+      detail: `${command.label} / ${command.deviceCode}`,
+      runtimeScope: 'SYSTEM_OVERVIEW',
+      runtimeInstanceId: OVERVIEW_RUNTIME_INSTANCE_ID,
+    })
+    const status = terminalStatuses.has(result.status)
+      ? result.status
+      : await waitForCommandResult(result.commandKey, 90000)
+
+    if (status === 'SUCCEEDED' || status === 'CANCELLED') return status
+    if (status === 'TIMEOUT' || status === 'EXPIRED') return 'TIMEOUT'
+    return 'FAILED'
+  } catch (error) {
+    return error instanceof Error && error.message.includes('超时') ? 'TIMEOUT' : 'FAILED'
+  }
 }

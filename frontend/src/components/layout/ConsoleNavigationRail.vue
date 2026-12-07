@@ -7,6 +7,7 @@ import {
   LogOut,
   PanelLeftClose,
   PanelLeftOpen,
+  Plane,
   Route,
   UserRound,
 } from '@lucide/vue'
@@ -49,6 +50,9 @@ async function logout() {
       </RouterLink>
       <RouterLink class="rail-icon" active-class="active" to="/situation" title="协同态势" aria-label="协同态势">
         <Route :size="18" />
+      </RouterLink>
+      <RouterLink class="rail-icon" active-class="active" to="/ground-station" title="地面站" aria-label="地面站">
+        <Plane :size="18" />
       </RouterLink>
       <RouterLink class="rail-icon" active-class="active" to="/vision" title="光电视觉" aria-label="光电视觉">
         <Camera :size="18" />

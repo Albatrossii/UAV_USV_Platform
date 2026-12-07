@@ -130,6 +130,7 @@ describe('VirtualFleetConfigView minimal simulation interface', () => {
     simulationRuntime.recovering.value = false
     archiveError.value = ''
     sessionStorage.clear()
+    localStorage.removeItem('virtual-fleet.enemy-intent.v1:admin')
     vi.unstubAllGlobals()
     vi.useRealTimers()
   })
@@ -185,7 +186,7 @@ describe('VirtualFleetConfigView minimal simulation interface', () => {
     setup.currentAlgorithmFrame = {
       ...frame(), algorithmCode: 'ESCORT_GUARD', phase: '算法原生中文阶段',
       metrics: {
-        algorithmCommandProfile: 'escort-20261020', algorithmMode: mode,
+        algorithmCommandProfile: 'escort-20261027', algorithmMode: mode,
         captureComplete: mode === 'CAPTURE', deploymentState: 'COMPLETE',
         missionProgress: 1, taskProgress: 1, simulationElapsedSeconds: 1551,
         capturedThreatCount: 2,
@@ -477,6 +478,33 @@ describe('VirtualFleetConfigView minimal simulation interface', () => {
     expect(compactNodes.props('rows').map((row: { code: string }) => row.code)).toEqual(['UAV-002', 'USV-001'])
   })
 
+  it('moves the Unity placeholder ship to the detected forward-scout threat position', async () => {
+    const { setup, postToUnity } = await createView()
+    setup.state.algorithm = 'ESCORT_GUARD'
+    setup.initialScenarioPoses = [
+      { deviceCode: 'PROTECTED-001', deviceType: 'TARGET' },
+      { deviceCode: 'TARGET-002', deviceType: 'TARGET' },
+    ]
+    const incoming = frame()
+    incoming.algorithmCode = 'ESCORT_GUARD'
+    incoming.agents = [
+      { code: 'UAV-003', type: 'UAV', x: -80, y: 0, z: 25, heading: 0, status: 'ACTIVE' },
+      { code: 'USV-002', type: 'USV', x: -100, y: 0, z: 0, heading: 0, status: 'PURSUIT' },
+    ]
+    incoming.targets = [
+      { code: 'PROTECTED-001', type: 'ESCORT_TARGET', x: 0, y: 0, z: 0, heading: 0, visible: true },
+      { code: 'THREAT-001', type: 'THREAT_TARGET', x: -120, y: 0, z: 0, heading: 0, visible: true },
+    ]
+    incoming.metrics = { forwardScout: { enabled: true, targetCode: 'THREAT-001', uavCode: 'UAV-003', usvCode: 'USV-002' } }
+    postToUnity.mockClear()
+    await setup.applyAlgorithmFrame(incoming)
+    const batch = postToUnity.mock.calls.find(([type]) => type === 'applyPoseBatch')?.[1]
+    expect(batch.targets).toEqual(expect.arrayContaining([
+      expect.objectContaining({ deviceCode: 'TARGET-002', eastM: -480, northM: -285 }),
+    ]))
+    expect(incoming.targets[1]?.code).toBe('THREAT-001')
+  })
+
   it('selects a node without issuing a task or changing the camera', async () => {
     const { wrapper, setup, postToUnity } = await createView()
     const panel = wrapper.getComponent({ name: 'NodeCommunicationPanel' })
@@ -548,5 +576,51 @@ describe('VirtualFleetConfigView minimal simulation interface', () => {
     expect(setup.state.sequence).toBe(2)
     expect(setup.state.mission).toBe('COMPLETING')
     expect(appendExperimentFrame).not.toHaveBeenCalled()
+  })
+
+  it('defaults to accelerated demos, locks the rate while running, and shares only the current frame', async () => {
+    const { wrapper, setup } = await createView()
+    const rate = wrapper.get('[aria-label="仿真演示速度"]')
+    expect((rate.element as HTMLSelectElement).value).toBe('2')
+    expect(rate.attributes('disabled')).toBeDefined()
+    setup.state.mission = 'STOPPED'
+    await flushPromises()
+    expect(rate.attributes('disabled')).toBeUndefined()
+    setup.currentAlgorithmFrame = frame(9)
+    await flushPromises()
+    expect(simulationRuntime.frame.value?.sequence).toBe(9)
+    setup.currentAlgorithmFrame = null
+    await flushPromises()
+    expect(simulationRuntime.frame.value).toBeNull()
+  })
+
+  it('remembers the chosen intent sample without depending on a recoverable algorithm frame', async () => {
+    const initial = await createView()
+    Object.assign(initial.setup.state, { algorithm: 'ESCORT_GUARD', mission: 'STOPPED' })
+    await flushPromises()
+    await initial.wrapper.get('.enemy-intent-panel input[type="checkbox"]').setValue(true)
+    await initial.wrapper.get('[aria-label="意图识别演示轨迹"]').setValue('evasion')
+    initial.wrapper.unmount()
+    wrappers.splice(wrappers.indexOf(initial.wrapper), 1)
+    sessionStorage.clear()
+
+    const restored = await createView()
+    Object.assign(restored.setup.state, { algorithm: 'ESCORT_GUARD', mission: 'STOPPED' })
+    await flushPromises()
+    expect((restored.wrapper.get('.enemy-intent-panel input[type="checkbox"]').element as HTMLInputElement).checked).toBe(true)
+    expect((restored.wrapper.get('[aria-label="意图识别演示轨迹"]').element as HTMLSelectElement).value).toBe('evasion')
+  })
+
+  it('keeps the single-UAV scout separate from the two-boat intent replay', async () => {
+    const { wrapper, setup } = await createView()
+    Object.assign(setup.state, { algorithm: 'ESCORT_GUARD', mission: 'STOPPED' })
+    await flushPromises()
+    await wrapper.get('.enemy-intent-panel input[type="checkbox"]').setValue(true)
+    await wrapper.get('.vf-forward-scout input[type="checkbox"]').setValue(true)
+    await flushPromises()
+    expect((wrapper.get('.enemy-intent-panel input[type="checkbox"]').element as HTMLInputElement).checked).toBe(false)
+    const threatCount = wrapper.findAll('label').find(label => label.text().includes('敌船数量'))?.get('select')
+    expect((threatCount?.element as HTMLSelectElement).value).toBe('1')
+    expect(wrapper.get('.vf-command-actions .vf-button.success').text()).toContain('前方探索')
   })
 })

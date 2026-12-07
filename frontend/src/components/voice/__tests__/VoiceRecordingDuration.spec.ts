@@ -133,7 +133,7 @@ describe('voice recording duration and explicit completion', () => {
     const { wrapper } = setupRecording(text as string, async input => ({
       status: 'CANDIDATE', requestId: input.requestId, normalizedText: normalizedText as string,
       action: 'ALGORITHM_PRESET', intent: 'ALGORITHM_PRESET',
-      parameters: { presetId, presetVersion: 'escort-20261020' },
+      parameters: { presetId, presetVersion: 'escort-20261027' },
       confidence: null, provider: 'local-rules', model: 'rules-v1',
     }))
     await wrapper.setProps({ automationRuntime: simulation })
@@ -156,7 +156,7 @@ describe('voice recording duration and explicit completion', () => {
     const { wrapper } = setupRecording(text as string, async input => ({
       status: 'CANDIDATE', requestId: input.requestId, normalizedText: input.text,
       action: 'ALGORITHM_PRESET', intent: 'ALGORITHM_PRESET',
-      parameters: { presetId, presetVersion: 'escort-20261020' },
+      parameters: { presetId, presetVersion: 'escort-20261027' },
       confidence: null, provider: 'local-rules', model: 'rules-v1',
     }))
     await wrapper.setProps({ automationRuntime: simulation })
@@ -174,7 +174,7 @@ describe('voice recording duration and explicit completion', () => {
       const { wrapper, transcribe } = setupRecording(text, async input => ({
         status: 'CANDIDATE', requestId: input.requestId, normalizedText: input.text,
         action: 'ALGORITHM_PRESET', intent: 'ALGORITHM_PRESET',
-        parameters: { presetId: 13, presetVersion: 'escort-20261020' },
+        parameters: { presetId: 13, presetVersion: 'escort-20261027' },
         confidence: null, provider: 'local-rules', model: 'rules-v1',
       }))
       await wrapper.setProps({ automationRuntime: simulation })
@@ -195,7 +195,7 @@ describe('voice recording duration and explicit completion', () => {
       status: 'CANDIDATE', requestId: input.requestId, normalizedText: input.text,
       action: 'SEQUENCE', intent: 'COMMAND_SEQUENCE',
       steps: [13, 14, 20].map((presetId, index) => ({
-        index, action: 'ALGORITHM_PRESET', parameters: { presetId, presetVersion: 'escort-20261020' },
+        index, action: 'ALGORITHM_PRESET', parameters: { presetId, presetVersion: 'escort-20261027' },
       })),
       confidence: null, provider: 'local-rules', model: 'rules-sequence-v1',
     }))
@@ -222,7 +222,7 @@ describe('voice recording duration and explicit completion', () => {
     const { wrapper } = setupRecording(text, async input => ({
       status: 'CANDIDATE', requestId: input.requestId, normalizedText: input.text,
       action: 'ALGORITHM_PRESET', intent: 'ALGORITHM_PRESET',
-      parameters: { presetId: 20, presetVersion: 'escort-20261020' },
+      parameters: { presetId: 20, presetVersion: 'escort-20261027' },
       confidence: null, provider: 'local-rules', model: 'rules-v1',
     }))
     await wrapper.setProps({ automationRuntime: simulation })
@@ -238,7 +238,7 @@ describe('voice recording duration and explicit completion', () => {
       const { wrapper } = setupRecording(text, async input => ({
         status: 'CANDIDATE', requestId: input.requestId, normalizedText: input.text,
         action: 'ALGORITHM_PRESET', intent: 'ALGORITHM_PRESET',
-        parameters: { presetId: 13, presetVersion: 'escort-20261020' },
+        parameters: { presetId: 13, presetVersion: 'escort-20261027' },
         confidence: null, provider: 'local-rules', model: 'rules-v1',
       }))
       await wrapper.setProps({ automationRuntime: simulation })
@@ -313,6 +313,34 @@ describe('voice recording duration and explicit completion', () => {
     await flushPromises()
     expect(wrapper.text()).toContain('所选麦克风不可用')
     expect(getUserMedia).toHaveBeenCalledOnce()
+    expect(transcribe).not.toHaveBeenCalled()
+    wrapper.unmount()
+  })
+
+  it('distinguishes missing audio input from a failed selected device and opens microphone settings without calling ASR', async () => {
+    const { wrapper, getUserMedia, transcribe } = setupRecording()
+    getUserMedia.mockRejectedValueOnce(new DOMException('no capture endpoint', 'NotFoundError'))
+    await wrapper.get('button[aria-label="开始录音"]').trigger('click')
+    await flushPromises()
+    expect(wrapper.text()).toContain('未检测到可用麦克风输入')
+    expect(wrapper.text()).not.toContain('所选麦克风不可用')
+    expect((wrapper.get('.microphone-settings').element as HTMLDetailsElement).open).toBe(true)
+    expect(getUserMedia).toHaveBeenCalledOnce()
+    expect(transcribe).not.toHaveBeenCalled()
+    expect(FakeMediaRecorder.instances).toHaveLength(0)
+    wrapper.unmount()
+  })
+
+  it('clears a disconnected device after an explicit refresh without starting capture', async () => {
+    const { wrapper, getUserMedia, transcribe } = setupRecording()
+    await flushPromises()
+    await wrapper.get('select[aria-label="录音输入设备"]').setValue('headset-1')
+    vi.mocked(navigator.mediaDevices.enumerateDevices).mockResolvedValueOnce([])
+    await wrapper.findAll('button').find(button => button.text() === '刷新设备')!.trigger('click')
+    await flushPromises()
+    expect((wrapper.get('select[aria-label="录音输入设备"]').element as HTMLSelectElement).value).toBe('')
+    expect(wrapper.text()).toContain('原先选择的麦克风已不在设备列表中')
+    expect(getUserMedia).not.toHaveBeenCalled()
     expect(transcribe).not.toHaveBeenCalled()
     wrapper.unmount()
   })
