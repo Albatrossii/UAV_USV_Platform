@@ -107,7 +107,9 @@ class IntentEscortAdapter(CommandEscortAdapter):
         self.intent_settings = settings
         self.recognizer = PairIntentRecognizer()
         self.session_id, self.input_rows = self.recognizer.select_session(
-            settings.get("scenario", "random"), int((config or {}).get("seed", 42)))
+            settings.get("scenario", "random"),
+            int(config["seed"]) if (config or {}).get("seed") is not None else None,
+            settings.get("excludedSessionIds", []))
         super().__init__(run_id, config)
         self.version = "gbcssfla-intent-20261117"
         # Parent scaling preserves physical ship speeds at the Unity boundary.

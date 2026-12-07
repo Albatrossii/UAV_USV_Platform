@@ -3,12 +3,13 @@ import { nextTick, onBeforeUnmount, onMounted, reactive, shallowRef, watch } fro
 import SimulationUnityWebglPanel from './SimulationUnityWebglPanel.vue'
 import EnemyIntentTelemetry from '@/components/monitoring/EnemyIntentTelemetry.vue'
 import { simulationRuntime, setTacticalNoticesVisible } from '@/composables/simulationRuntime'
-import { readUnityTargetView, showsEnemyTracks, type UnityTargetView } from '@/utils/enemyIntentPresentation'
+import { appendEnemyTracks, emptyEnemyTracks, readUnityTargetView, showsEnemyTracks, type UnityTargetView } from '@/utils/enemyIntentPresentation'
 import type { UnityWindowMessage } from '@/utils/unityWebglProtocol'
 
 const props = defineProps<{ active: boolean }>()
 const panel = simulationRuntime.panel
 const targetView = shallowRef<UnityTargetView | null>(null)
+const renderedTracks = shallowRef(emptyEnemyTracks())
 const frameStyle = reactive({ left: '-10000px', top: '0px', width: '1280px', height: '720px', zIndex: '20' })
 let viewport: HTMLElement | null = null
 let observer: ResizeObserver | null = null
@@ -27,6 +28,9 @@ function receiveUnityMessage(message: UnityWindowMessage) {
   if (!view || view.runId !== frame.runId) return
   if (targetView.value?.runId === view.runId && view.sample <= targetView.value.sample) return
   targetView.value = view
+  // A renderer reload restarts its sample counter while the same scene may continue.
+  const sequence = renderedTracks.value.runId === view.runId ? renderedTracks.value.sequence + 1 : 1
+  renderedTracks.value = appendEnemyTracks(renderedTracks.value, { ...view, sequence })
 }
 
 function onUnityLoading() {
@@ -116,7 +120,7 @@ onBeforeUnmount(() => {
       @unity-error="simulationRuntime.events?.error($event)" />
     <EnemyIntentTelemetry v-if="active && !simulationRuntime.recovering.value"
       :frame="simulationRuntime.frame.value" :mission-state="simulationRuntime.missionState.value"
-      :track-history="simulationRuntime.enemyTracks.value" :target-view="targetView" />
+      :track-history="simulationRuntime.enemyTracks.value" :target-view="targetView" :rendered-track-history="renderedTracks" />
     <div class="tactical-notice-stack" role="status" aria-live="polite" aria-atomic="true">
       <Transition name="tactical-strip" mode="out-in">
       <article

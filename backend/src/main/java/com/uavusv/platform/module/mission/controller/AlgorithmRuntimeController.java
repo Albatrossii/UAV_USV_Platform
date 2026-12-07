@@ -3,6 +3,7 @@ package com.uavusv.platform.module.mission.controller;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.uavusv.platform.common.api.ApiResponse;
 import com.uavusv.platform.module.mission.dto.request.AlgorithmRunPrepareRequest;
+import com.uavusv.platform.module.mission.dto.request.SimulationPlaybackRateRequest;
 import com.uavusv.platform.module.mission.dto.request.ThreatPlacementRequest;
 import com.uavusv.platform.module.mission.dto.response.AlgorithmRuntimeStatusResponse;
 import com.uavusv.platform.module.mission.service.AlgorithmRuntimeManager;
@@ -35,6 +36,13 @@ public class AlgorithmRuntimeController {
     @PreAuthorize("hasRole('ADMIN')")
     public ApiResponse<AlgorithmRuntimeStatusResponse> action(@PathVariable Long runId, @PathVariable String action) {
         return ApiResponse.success(manager.action(runId, action));
+    }
+
+    @PostMapping("/{runId}/playback-rate")
+    @PreAuthorize("hasRole('ADMIN')")
+    public ApiResponse<AlgorithmRuntimeStatusResponse> playbackRate(
+            @PathVariable Long runId, @Valid @RequestBody SimulationPlaybackRateRequest request) {
+        return ApiResponse.success(manager.setPlaybackRate(runId, request.rate()));
     }
 
     @PostMapping("/{runId}/threat")

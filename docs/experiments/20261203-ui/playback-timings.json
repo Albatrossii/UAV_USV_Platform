@@ -1,0 +1,32 @@
+{
+  "switches": [
+    {
+      "rate": 2,
+      "responseMs": 259
+    },
+    {
+      "rate": 8,
+      "responseMs": 201
+    },
+    {
+      "rate": 32,
+      "responseMs": 181
+    }
+  ],
+  "generationMs": 4641,
+  "intentGenerationMs": 7932,
+  "intentSwitches": [
+    {
+      "rate": 2,
+      "responseMs": 132
+    },
+    {
+      "rate": 8,
+      "responseMs": 77
+    },
+    {
+      "rate": 32,
+      "responseMs": 78
+    }
+  ]
+}

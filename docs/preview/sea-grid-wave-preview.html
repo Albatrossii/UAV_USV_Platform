@@ -1,0 +1,68 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1">
+  <title>海面透视网格 + 波纹预览</title>
+  <style>
+    :root { color-scheme: dark; font-family: Inter, "Microsoft YaHei", sans-serif; }
+    * { box-sizing: border-box; }
+    body { margin: 0; background: #06131d; color: #d8f6fa; overflow: hidden; }
+    canvas { position: fixed; inset: 0; width: 100vw; height: 100vh; display: block; }
+    .top { position: fixed; top: 25px; left: 30px; right: 30px; display: flex; justify-content: space-between; align-items: flex-start; pointer-events: none; }
+    .eyebrow { color: #67bed0; font-size: 11px; letter-spacing: .22em; }
+    h1 { margin: 8px 0 5px; font-size: clamp(20px, 2.4vw, 32px); font-weight: 550; letter-spacing: .05em; }
+    .sub { color: #8aabb6; font-size: 12px; }
+    .badge { border: 1px solid #2c7182; background: #0a2b38b8; padding: 8px 12px; border-radius: 4px; font-size: 11px; color: #7fe9ee; letter-spacing: .12em; }
+    .panel { position: fixed; right: 26px; bottom: 25px; width: 260px; padding: 17px 18px; background: #071b28dc; border: 1px solid #245365; border-radius: 8px; box-shadow: 0 14px 40px #0007; }
+    .panel h2 { font-size: 12px; letter-spacing: .14em; margin: 0 0 13px; color: #8edce8; }
+    label { display: flex; justify-content: space-between; gap: 8px; font-size: 12px; color: #bbdce3; margin: 11px 0 5px; }
+    input[type=range] { width: 100%; accent-color: #4deeea; }
+    .toggle { align-items: center; margin-top: 15px; }
+    .toggle input { accent-color: #4deeea; }
+    .footer { position: fixed; left: 30px; bottom: 27px; font-size: 11px; letter-spacing: .1em; color: #719aa7; line-height: 1.8; }
+  </style>
+</head>
+<body>
+  <canvas id="scene"></canvas>
+  <div class="top"><div><div class="eyebrow">UAV × USV / VISUAL STUDY 01</div><h1>海面透视网格 + 柔和波纹</h1><div class="sub">依据 WindOcean / SimulationBootstrap 参数 · 非 Unity 截图</div></div><div class="badge">项目场景参数预览</div></div>
+  <div class="footer">UAV-001 / ocean_plane +0.015 m<br>2800 × 2600 m · 波幅 0.12 m · 风向 35° · 相机 FOV 48°</div>
+  <div class="panel"><h2>效果调节</h2><label>网格强度 <output id="gridValue">32%</output></label><input id="grid" type="range" min="0" max="100" value="32"><label>波纹强度 <output id="waveValue">55%</output></label><input id="wave" type="range" min="0" max="100" value="55"><label class="toggle">显示 UAV 锚点 <input id="anchor" type="checkbox" checked></label><label class="toggle">局部网格 <input id="local" type="checkbox" checked></label></div>
+  <script>
+    const canvas = document.getElementById('scene'), ctx = canvas.getContext('2d');
+    const grid = document.getElementById('grid'), wave = document.getElementById('wave');
+    const anchor = document.getElementById('anchor'), local = document.getElementById('local');
+    const resize = () => { const d = Math.min(devicePixelRatio || 1, 2); canvas.width = innerWidth*d; canvas.height = innerHeight*d; ctx.setTransform(d,0,0,d,0,0); };
+    addEventListener('resize', resize); resize();
+    for (const el of [grid,wave]) el.addEventListener('input', () => document.getElementById(el.id+'Value').value = el.value+'%');
+    function render(ms) {
+      const w = innerWidth, h = innerHeight, t = ms*.001, horizon = h*.31, cx = w*.50, ay = h*.72;
+      const bg = ctx.createLinearGradient(0,0,0,h); bg.addColorStop(0,'#081723'); bg.addColorStop(.31,'#102f3d'); bg.addColorStop(.56,'#0b3441'); bg.addColorStop(1,'#061c2a'); ctx.fillStyle=bg; ctx.fillRect(0,0,w,h);
+      ctx.fillStyle='#0b2634'; ctx.fillRect(0,horizon,w,h-horizon);
+      const glow=ctx.createRadialGradient(cx,horizon,5,cx,horizon,w*.63); glow.addColorStop(0,'#2d718050'); glow.addColorStop(1,'#103b4900'); ctx.fillStyle=glow;ctx.fillRect(0,horizon,w,h-horizon);
+      // Multiple translucent moving wave bands give a water cue without replacing the dark base.
+      const wa=+wave.value/100;
+      for(let j=0;j<26;j++){const depth=j/25, y=horizon+Math.pow(depth,1.55)*(h-horizon)*1.08; ctx.beginPath(); for(let x=-15;x<w+15;x+=8){const yy=y+Math.sin(x*.009+t*.48+j*.6)*(2+depth*10)*wa+Math.sin(x*.026-t*.65+j)*(1+depth*4)*wa; x===-15?ctx.moveTo(x,yy):ctx.lineTo(x,yy);} ctx.strokeStyle=`rgba(92,177,186,${(.025+depth*.055)*wa})`;ctx.lineWidth=1+depth*.5;ctx.stroke();}
+      // Project a world-plane lattice towards the horizon; the radial mask keeps it local.
+      const ga=+grid.value/100;
+      ctx.save();ctx.beginPath();ctx.rect(0,horizon,w,h-horizon);ctx.clip();
+      for(let k=-18;k<=18;k++){ctx.beginPath();ctx.moveTo(cx+k*10,horizon);ctx.lineTo(cx+k*115,h+80);ctx.strokeStyle=`rgba(73,215,225,${ga*.24})`;ctx.lineWidth=1;ctx.stroke();}
+      for(let j=1;j<=24;j++){const v=j/24,y=horizon+v*v*(h-horizon)*1.18;ctx.beginPath();ctx.moveTo(0,y);ctx.lineTo(w,y);ctx.strokeStyle=`rgba(75,214,226,${ga*(.04+v*.21)})`;ctx.lineWidth=1;ctx.stroke();}
+      if(local){const mask=ctx.createRadialGradient(cx,ay,35,cx,ay,Math.min(w*.47,h*.61));mask.addColorStop(0,'#0000');mask.addColorStop(.68,'#071d2b30');mask.addColorStop(1,'#071d2bdb');ctx.fillStyle=mask;ctx.fillRect(0,horizon,w,h-horizon);} ctx.restore();
+      // Scene landmarks mirror the runtime-built island pad, fleet and vessel layout.
+      function vessel(x,y,scale,color,label){ctx.save();ctx.translate(x,y);ctx.scale(scale,scale);ctx.fillStyle='#04131db0';ctx.beginPath();ctx.ellipse(0,12,42,11,0,0,7);ctx.fill();ctx.fillStyle=color;ctx.strokeStyle='#9bb3b8';ctx.lineWidth=1;ctx.beginPath();ctx.moveTo(-40,0);ctx.lineTo(-24,-10);ctx.lineTo(24,-10);ctx.lineTo(41,0);ctx.lineTo(22,9);ctx.lineTo(-23,9);ctx.closePath();ctx.fill();ctx.stroke();ctx.fillStyle='#a9c2c5';ctx.fillRect(-8,-17,19,10);ctx.restore();ctx.font='11px Inter,sans-serif';ctx.fillStyle='#a9ced5';ctx.fillText(label,x+33*scale,y-10*scale);}
+      ctx.save();ctx.translate(w*.75,h*.44);ctx.rotate(-.15);ctx.fillStyle='#2e4442';ctx.beginPath();ctx.ellipse(0,0,w*.145,h*.045,0,0,7);ctx.fill();ctx.fillStyle='#68706a';ctx.fillRect(-w*.055,-11,w*.11,15);ctx.fillStyle='#d1d4c1';ctx.font='bold 17px Inter,sans-serif';ctx.fillText('H',-7,3);ctx.restore();
+      ctx.font='10px Inter,sans-serif';ctx.fillStyle='#8ea6a3';ctx.fillText('ISLAND UAV BASE',w*.72,h*.405);
+      vessel(w*.29,h*.64,1.0,'#525e60','USV-001');vessel(w*.4,h*.77,1.18,'#4b575b','USV-002');vessel(w*.64,h*.66,.85,'#a23c3a','ENEMY SHIP');
+      if(anchor){const ux=cx+12+Math.sin(t*.35)*17, uy=h*.43+Math.sin(t*.9)*3, ax=cx+12+Math.sin(t*.35)*17;
+        const halo=ctx.createRadialGradient(ax,ay,0,ax,ay,120);halo.addColorStop(0,'#43dbe11e');halo.addColorStop(1,'#43dbe100');ctx.fillStyle=halo;ctx.beginPath();ctx.arc(ax,ay,120,0,7);ctx.fill();
+        ctx.setLineDash([4,5]);ctx.strokeStyle='#71eff08c';ctx.lineWidth=1;ctx.beginPath();ctx.moveTo(ux,uy+17);ctx.lineTo(ax,ay);ctx.stroke();ctx.setLineDash([]);
+        ctx.strokeStyle='#56e7e6a8';ctx.beginPath();ctx.ellipse(ax,ay,36,12,0,0,7);ctx.stroke();ctx.beginPath();ctx.moveTo(ax-48,ay);ctx.lineTo(ax-17,ay);ctx.moveTo(ax+17,ay);ctx.lineTo(ax+48,ay);ctx.moveTo(ax,ay-23);ctx.lineTo(ax,ay-9);ctx.moveTo(ax,ay+9);ctx.lineTo(ax,ay+23);ctx.stroke();
+        ctx.save();ctx.translate(ux,uy);ctx.fillStyle='#102d38';ctx.strokeStyle='#9ff5f3';ctx.lineWidth=2;ctx.beginPath();ctx.moveTo(-25,-5);ctx.lineTo(-9,-5);ctx.lineTo(-3,-12);ctx.lineTo(7,-12);ctx.lineTo(12,-5);ctx.lineTo(29,-5);ctx.lineTo(29,1);ctx.lineTo(10,1);ctx.lineTo(4,7);ctx.lineTo(-4,7);ctx.lineTo(-10,1);ctx.lineTo(-25,1);ctx.closePath();ctx.fill();ctx.stroke();ctx.restore();
+        ctx.font='12px Inter, sans-serif';ctx.fillStyle='#b5f8f7';ctx.fillText('UAV-01',ux+36,uy-7);ctx.fillStyle='#6dbec6';ctx.fillText('ALT 48 m',ux+36,uy+10);
+      }
+      requestAnimationFrame(render);
+    }requestAnimationFrame(render);
+  </script>
+</body>
+</html>

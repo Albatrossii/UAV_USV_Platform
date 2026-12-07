@@ -47,6 +47,14 @@ export async function fetchAlgorithmRunStatus(runId: number): Promise<AlgorithmR
   return response.data.data
 }
 
+export async function setSimulationPlaybackRate(runId: number, rate: number): Promise<AlgorithmRuntimeStatus> {
+  const csrf = await fetchCsrfToken()
+  const response = await http.post<ApiResponse<AlgorithmRuntimeStatus>>(`/algorithm-runs/${runId}/playback-rate`, { rate }, {
+    headers: { [csrf.headerName]: csrf.token }, timeout: 5000,
+  })
+  return response.data.data
+}
+
 export async function fetchAlgorithmFrame(runId: number, afterSequence = 0): Promise<AlgorithmRuntimeFrame | null> {
   const response = await http.get<ApiResponse<AlgorithmRuntimeFrame | null>>(`/algorithm-runs/${runId}/frame`, {
     params: { afterSequence }, timeout: 4000,

@@ -3,19 +3,12 @@ import { describe, expect, it } from 'vitest'
 import EnemyIntentPanel from './EnemyIntentPanel.vue'
 
 describe('EnemyIntentPanel', () => {
-  it('describes the replay dataset and the separate reference even before a scene is generated', () => {
+  it('omits the dataset and historical results disclosures', () => {
     const wrapper = mount(EnemyIntentPanel, { props: {
       modelValue: { enabled: false, mode: 'manual', scenario: 'random' },
     } })
-    const dataset = wrapper.get('.enemy-intent-dataset')
-    expect(dataset.get('summary').text()).toBe('数据集说明')
-    expect(dataset.attributes('open')).toBeUndefined()
-    expect(dataset.text()).toContain('模型输出 5 类意图')
-    expect(dataset.text()).toContain('11 类、33 个变体和 99 个样本')
-    const history = wrapper.get('.enemy-intent-history')
-    expect(history.attributes('open')).toBeUndefined()
-    expect(history.findAll('dt').map(item => item.text())).toEqual(['集结', '规避', '打击', '监视', '跟踪'])
-    expect(history.findAll('dd').map(item => item.text())).toEqual(['97.1%', '90.9%', '49.0%', '79.8%', '74.2%'])
+    expect(wrapper.find('.enemy-intent-dataset').exists()).toBe(false)
+    expect(wrapper.find('.enemy-intent-history').exists()).toBe(false)
     expect(wrapper.find('[role="status"]').exists()).toBe(false)
   })
 

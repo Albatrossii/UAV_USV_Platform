@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, onActivated, onBeforeUnmount, onDeactivated, onMounted, provide, reactive, ref, watch } from 'vue'
+import { computed, nextTick, onActivated, onBeforeUnmount, onDeactivated, onMounted, provide, reactive, ref, watch } from 'vue'
 import {
   AudioLines,
   ChevronRight,
@@ -41,6 +41,7 @@ import {
   fetchAlgorithmFrames,
   fetchAlgorithmRunStatus,
   prepareAlgorithmRun,
+  setSimulationPlaybackRate,
 } from '@/api/algorithm'
 import { useAuthStore } from '@/stores/auth'
 import { useUnityBridgeStore } from '@/stores/unityBridge'
@@ -196,6 +197,7 @@ const algorithmPreparing = ref(false)
 const missionActionMessage = ref('')
 const sceneSetupError = ref('')
 const webglExpanded = ref(false)
+const expandButton = ref<HTMLButtonElement | null>(null)
 const leftPanelCollapsed = ref(false)
 const panelTransitioning = ref(false)
 let panelTransitionTimer: number | undefined
@@ -251,6 +253,21 @@ if (forwardScoutEnabled.value) {
   enemyIntentConfig.value = { ...enemyIntentConfig.value, enabled: false }
   commandTargetCount.value = 1
 }
+const replayHistoryKey = `${intentPreferenceKey}:replay-history`
+const replaySessionHistory = ref<string[]>((() => {
+  try {
+    const saved: unknown = JSON.parse(localStorage.getItem(replayHistoryKey) ?? '[]')
+    return Array.isArray(saved) && saved.every(id => typeof id === 'string') ? [...new Set(saved)].slice(-5) : []
+  } catch { return [] }
+})())
+watch(() => currentAlgorithmFrame.value?.metrics.enemyIntent, value => {
+  const sample = value as Record<string, unknown> | undefined
+  if (sample?.scenario !== 'random' || typeof sample.sessionId !== 'string') return
+  const used = replaySessionHistory.value
+  if (used[used.length - 1] === sample.sessionId) return
+  replaySessionHistory.value = used.includes(sample.sessionId) ? [sample.sessionId] : [...used, sample.sessionId].slice(-5)
+  try { localStorage.setItem(replayHistoryKey, JSON.stringify(replaySessionHistory.value)) } catch { /* best-effort */ }
+}, { immediate: true, flush: 'sync' })
 watch(enemyIntentConfig, config => {
   if (!runtimeRecoveryUser || authStore.user?.username !== runtimeRecoveryUser) return
   try { localStorage.setItem(intentPreferenceKey, JSON.stringify(config)) } catch { /* best-effort */ }
@@ -334,7 +351,27 @@ function adaptScenarioFrame(frame: AlgorithmRuntimeFrame, previous: VirtualPoseS
   })
 }
 const restoredPlaybackRate = Number(restoredRuntime?.currentAlgorithmFrame?.metrics?.simulationPlaybackRate)
-const simulationPlaybackRate = ref([1, 2, 4, 8].includes(restoredPlaybackRate) ? restoredPlaybackRate : 2)
+const simulationPlaybackRate = ref([1, 2, 4, 8, 16, 32].includes(restoredPlaybackRate) ? restoredPlaybackRate : 8)
+const playbackRateUpdating = ref(false)
+async function changePlaybackRate(event: Event) {
+  const selected = Number((event.target as HTMLSelectElement).value)
+  const previous = simulationPlaybackRate.value
+  if (![1, 2, 4, 8, 16, 32].includes(selected) || playbackRateUpdating.value) return
+  simulationPlaybackRate.value = selected
+  if (!algorithmPrepared.value) return
+  const runId = state.runId
+  playbackRateUpdating.value = true
+  try {
+    await setSimulationPlaybackRate(runId, selected)
+  } catch (error) {
+    if (state.runId === runId) {
+      simulationPlaybackRate.value = previous
+      missionActionMessage.value = `演示速度更新失败：${error instanceof Error ? error.message : String(error)}`
+    }
+  } finally {
+    playbackRateUpdating.value = false
+  }
+}
 watch(currentAlgorithmFrame, frame => {
   simulationRuntime.enemyTracks.value = frame && showsEnemyTracks(frame)
     ? appendEnemyTracks(simulationRuntime.enemyTracks.value, frame) : emptyEnemyTracks()
@@ -1220,7 +1257,9 @@ async function generateScenario() {
       return
     }
     try {
-      const frames = await fetchAlgorithmFrames(state.runId, 0)
+      const preparedFrame = currentAlgorithmFrame.value as AlgorithmRuntimeFrame | null
+      const frames = preparedFrame?.runId === state.runId && preparedFrame.sequence > 0
+        ? [preparedFrame] : await fetchAlgorithmFrames(state.runId, 0)
       if (state.runId !== generationRunId) return
       const firstFrame = [...frames]
         .filter(frame => frame.sequence > 0)
@@ -1286,7 +1325,7 @@ function buildAlgorithmPrepareConfig(initialPoses: ScenarioInitialPose[]) {
     adaptiveMultiTarget: isEscortAlgorithm.value,
     algorithmCommandProfile: isEscortAlgorithm.value ? 'escort-20261027' : undefined,
     enemyIntent: isEscortAlgorithm.value && enemyIntentConfig.value.enabled
-      ? { ...enemyIntentConfig.value } : undefined,
+      ? { ...enemyIntentConfig.value, excludedSessionIds: [...replaySessionHistory.value] } : undefined,
     forwardScout: isEscortAlgorithm.value && forwardScoutEnabled.value,
     singleDeviceControlEnabled: isSingleDeviceAlgorithm.value,
     startFromShore: true,
@@ -1320,12 +1359,15 @@ function prepareExternalAlgorithm(
   algorithmPrepareError.value = ''
   algorithmPreparePromise = (async () => {
     try {
-      await prepareAlgorithmRun(
+      const prepared = await prepareAlgorithmRun(
         prepareRunId,
         state.algorithm,
         buildAlgorithmPrepareConfig(initialPoses),
       )
       if (state.runId !== prepareRunId) return false
+      if (prepared.latestFrame?.runId === prepareRunId && prepared.latestFrame.sequence > 0) {
+        currentAlgorithmFrame.value = prepared.latestFrame
+      }
       algorithmPrepared.value = true
       registeredVoiceRunId.value = prepareRunId
       // PREVIEW keeps producing frames after prepare. Start at zero so the
@@ -1493,6 +1535,18 @@ async function pauseMission() {
 
 function toggleWebglExpanded() {
   webglExpanded.value = !webglExpanded.value
+}
+
+function exitExpandedView() {
+  webglExpanded.value = false
+  void nextTick(() => expandButton.value?.focus())
+}
+
+function handleExpandedEscape(event: KeyboardEvent) {
+  if (event.key === 'Escape' && webglExpanded.value && props.active) {
+    event.preventDefault()
+    exitExpandedView()
+  }
 }
 
 async function stopMission() {
@@ -1861,6 +1915,7 @@ watch(() => ({
 
 onActivated(() => { cameraViewActive.value = true })
 onDeactivated(() => {
+  webglExpanded.value = false
   // Do not leave a temporary close-up active in the cached Unity renderer.
   if (commandFocusActive.value && unityReady.value) requestCommandCamera('restoreCommandCamera')
   cameraViewActive.value = false
@@ -1925,6 +1980,7 @@ window.addEventListener('pagehide', persistRuntimeRecovery)
 
 onMounted(() => {
   window.addEventListener('keydown', handleEscortKey)
+  window.addEventListener('keydown', handleExpandedEscape)
   window.addEventListener('message', handleEscortFrameKey)
   if (!controlDrawer.value || typeof ResizeObserver === 'undefined') return
   // In the stacked layout, controls can move the stage without resizing it.
@@ -1940,6 +1996,7 @@ onMounted(() => {
 onBeforeUnmount(() => {
   clearTimeout(scenarioAckTimer)
   window.removeEventListener('keydown', handleEscortKey)
+  window.removeEventListener('keydown', handleExpandedEscape)
   window.removeEventListener('message', handleEscortFrameKey)
   window.removeEventListener('pagehide', persistRuntimeRecovery)
   window.clearTimeout(panelTransitionTimer)
@@ -2135,6 +2192,10 @@ watch((): WorkspaceHeaderState => ({
             {{ frameConnectionError }}
             <button v-if="frameFailures > 0" type="button" @click="nextFramePollAt = 0; pollAlgorithmFrame()">立即查询</button>
           </p>
+        <Teleport to="body">
+          <button v-if="webglExpanded && props.active" type="button" class="vf-exit-expanded"
+            @click="exitExpandedView"><Minimize2 :size="17" />返回原页面</button>
+        </Teleport>
         <section class="vf-stage-panel" :class="{ expanded: webglExpanded }">
           <div class="vf-stage-top-source">
           <Teleport defer to="#shared-workspace-toolbar-content" :disabled="!props.sharedShell">
@@ -2146,7 +2207,7 @@ watch((): WorkspaceHeaderState => ({
             </div>
             <div class="vf-stage-actions">
               <strong class="vf-algorithm-name">{{ isEscortAlgorithm ? '智能粒球仿真护航' : 'GB-SFLA-CS 协同围捕' }}</strong>
-              <button class="vf-expand" type="button" :aria-label="webglExpanded ? '还原画面' : '放大画面'" @click="toggleWebglExpanded">
+              <button ref="expandButton" class="vf-expand" type="button" :aria-label="webglExpanded ? '还原画面' : '放大画面'" @click="toggleWebglExpanded">
                 <Minimize2 v-if="webglExpanded" :size="16" />
                 <Maximize2 v-else :size="16" />
                 <span>{{ webglExpanded ? '退出放大' : '放大画面' }}</span>
@@ -2155,12 +2216,13 @@ watch((): WorkspaceHeaderState => ({
           </div>
           <div class="vf-view-toolbar">
             <div class="vf-command-actions">
-              <label class="vf-playback-control" title="同步加快各艇的仿真演示，切换倍速会重新生成场景">
+              <label class="vf-playback-control" title="即时调整演示播放速度">
                 <span>演示速度</span>
-                <select v-model.number="simulationPlaybackRate" aria-label="仿真演示速度"
-                  :disabled="sceneLocked || scenarioLoading" @change="generateScenario">
+                <select :value="simulationPlaybackRate" aria-label="仿真演示速度"
+                  :disabled="scenarioLoading || playbackRateUpdating" @change="changePlaybackRate">
                   <option :value="1">1×</option><option :value="2">2×</option><option :value="4">4×</option>
                   <option :value="8">8× 快速演示</option>
+                  <option :value="16">16×</option><option :value="32">32×</option>
                 </select>
               </label>
               <button class="vf-button success" type="button" :title="state.mission === 'PAUSED' ? '继续任务' : forwardScoutEnabled ? '单 UAV 前方探索' : isEscortAlgorithm ? '编队护航（H）' : '开始任务'" :disabled="missionActionDisabled || flightCommandBusy" @click="startMission">
@@ -2376,6 +2438,9 @@ watch((): WorkspaceHeaderState => ({
 .vf-stage-actions { display: flex; align-items: center; gap: 10px; }
 .vf-expand { display: inline-flex; align-items: center; justify-content: center; flex-shrink: 0; gap: 6px; min-height: 30px; padding: 0 9px; color: #dff8f4; background: #092027; border: 1px solid rgba(108,228,213,.3); border-radius: 4px; cursor: pointer; }
 .vf-stage-panel.expanded { position: fixed; inset: 10px; z-index: 2100; display: flex; flex-direction: column; background: #031015; box-shadow: 0 0 0 100vmax rgba(0,0,0,.82); }
+.vf-exit-expanded { position: fixed; top: 20px; right: 20px; z-index: 2205; display: flex; align-items: center; gap: 7px; min-height: 40px; padding: 8px 14px; border: 1px solid #70d4c4; border-radius: 6px; background: #103c40; color: #e2fff7; font: inherit; font-size: 14px; cursor: pointer; box-shadow: 0 3px 14px #0008; }
+.vf-exit-expanded:hover { background: #1a5256; }
+.vf-exit-expanded:focus-visible { outline: 2px solid #a6fff2; outline-offset: 3px; }
 .vf-stage-panel.expanded .vf-unity-stage { flex: 1; min-height: 0; }
 .vf-stage-panel.expanded .vf-unity-stage :deep(.unity-webgl-panel) { height: 100%; }
 .vf-target-legend { position: absolute; z-index: 12; top: 62px; left: 12px; display: flex; gap: 7px; padding: 6px 8px; color: #b9d5d2; pointer-events: none; background: rgba(3,16,21,.78); border: 1px solid rgba(108,228,213,.18); border-radius: 5px; backdrop-filter: blur(4px); }

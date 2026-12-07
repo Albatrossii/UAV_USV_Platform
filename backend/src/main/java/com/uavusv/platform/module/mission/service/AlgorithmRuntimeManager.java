@@ -212,6 +212,15 @@ public class AlgorithmRuntimeManager {
         return status(runId);
     }
 
+    public AlgorithmRuntimeStatusResponse setPlaybackRate(Long runId, int rate) {
+        RuntimeHandle handle = requireHandle(runId);
+        if (!handle.standaloneVirtualSimulation || !List.of(1, 2, 4, 8, 16, 32).contains(rate)) {
+            throw new BusinessException(ErrorCode.BAD_REQUEST, "仅独立仿真支持 1、2、4、8、16、32 倍演示速度");
+        }
+        send(handle, Map.of("kind", "SIMULATION_PLAYBACK_RATE", "rate", rate));
+        return status(runId);
+    }
+
     public boolean isStandaloneSingleDeviceRun(Long runId) {
         RuntimeHandle handle = runId == null ? null : handles.get(runId);
         return handle != null
