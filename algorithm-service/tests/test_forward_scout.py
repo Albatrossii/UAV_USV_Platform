@@ -24,6 +24,19 @@ CONFIG = {
 
 
 class ForwardScoutTests(unittest.TestCase):
+    def test_shore_preview_stages_protected_vessel_clear_of_island(self):
+        config = shore_config(**{**CONFIG, "escortStartAtBerth": True,
+                                 "shoreDeploymentMode": "SAFE_RELEASE"})
+        adapter = ForwardScoutAdapter(10, config)
+        protected = next(target for target in adapter.step().targets
+                         if target.code == "PROTECTED-001")
+        layout = adapter.berth_layout
+        self.assertIsNotNone(layout)
+        displacement = (protected.x - layout.east,
+                        protected.y - layout.north)
+        seaward_distance = sum(a * b for a, b in zip(displacement, layout.direction))
+        self.assertAlmostEqual(seaward_distance, 140, delta=1)
+
     def test_runner_selects_isolated_scout_adapter(self):
         adapter = build_adapter("ESCORT_GUARD", 11, CONFIG)
         self.assertIsInstance(adapter.base, ForwardScoutAdapter)

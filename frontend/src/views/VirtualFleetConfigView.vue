@@ -249,6 +249,10 @@ const enemyIntentConfig = ref<EnemyIntentConfig>((restoredIntentLocked ? null : 
   mode: restoredEnemyIntent?.mode === 'automatic' ? 'automatic' : 'manual',
   scenario: String(restoredEnemyIntent?.scenario ?? 'random'),
 })
+if (forwardScoutEnabled.value) {
+  enemyIntentConfig.value = { ...enemyIntentConfig.value, enabled: false }
+  commandTargetCount.value = 1
+}
 const replayHistoryKey = `${intentPreferenceKey}:replay-history`
 const replaySessionHistory = ref<Record<string, string[]>>((() => {
   try {
