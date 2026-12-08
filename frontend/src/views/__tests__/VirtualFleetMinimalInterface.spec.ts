@@ -625,7 +625,7 @@ describe('VirtualFleetConfigView minimal simulation interface', () => {
     expect(simulationRuntime.frame.value).toBeNull()
   })
 
-  it('sends used random replay sessions and remembers the cycle after remounting', async () => {
+  it('sends used replay sessions and remembers the cycle after remounting', async () => {
     const initial = await createView()
     Object.assign(initial.setup.state, { algorithm: 'ESCORT_GUARD', mission: 'STOPPED' })
     await flushPromises()
@@ -648,6 +648,24 @@ describe('VirtualFleetConfigView minimal simulation interface', () => {
     Object.assign(restored.setup.state, { algorithm: 'ESCORT_GUARD', mission: 'STOPPED' })
     await flushPromises()
     expect(restored.setup.buildAlgorithmPrepareConfig([]).enemyIntent?.excludedSessionIds).toEqual(['sample-a', 'sample-b'])
+  })
+
+  it('does not add fixed strike samples to the randomized test history', async () => {
+    const { wrapper, setup } = await createView()
+    Object.assign(setup.state, { algorithm: 'ESCORT_GUARD', mission: 'STOPPED' })
+    await flushPromises()
+    await wrapper.get('.enemy-intent-panel input[type="checkbox"]').setValue(true)
+    await wrapper.get('[aria-label="意图识别演示轨迹"]').setValue('strike')
+    const first = frame(1)
+    first.metrics.enemyIntent = { scenario: 'strike', sessionId: 'strike-sample-a' }
+    setup.currentAlgorithmFrame = first
+    await flushPromises()
+    const second = frame(2)
+    second.metrics.enemyIntent = { scenario: 'strike', sessionId: 'strike-sample-b' }
+    setup.currentAlgorithmFrame = second
+    await flushPromises()
+    expect(setup.buildAlgorithmPrepareConfig([]).enemyIntent?.excludedSessionIds)
+      .toEqual([])
   })
 
   it('remembers the chosen intent sample without depending on a recoverable algorithm frame', async () => {

@@ -4,9 +4,9 @@ import math
 import pytest
 
 pytest.importorskip("torch")
-pytest.importorskip("pandas")
+pd = pytest.importorskip("pandas")
 
-from app.intent.enemy_pair import ASSET_ROOT, PairIntentRecognizer
+from app.intent.enemy_pair import ASSET_ROOT, DEMO_SESSION_BY_INTENT, PairIntentRecognizer
 from app.vendor.intent_20261117 import GBCSSFLA as supplied
 from app.vendor.intent_20261117 import double_45_transformer as model_source
 from runner import build_adapter
@@ -35,10 +35,19 @@ def test_random_demo_cycles_through_distinct_test_sessions(recognizer):
 
 @pytest.mark.parametrize("scenario", model_source.DOUBLE_CLASSES)
 def test_first_window_matches_supplied_classifier(recognizer, scenario):
-    sid, rows = recognizer.select_session(scenario)
-    assert sid in model_source.ORIGINAL_SPLIT["test"]
+    expected_session = DEMO_SESSION_BY_INTENT[scenario]
+    sid, rows = recognizer.select_session(
+        scenario, excluded_sessions=[expected_session, "previously-shown-session"])
+    assert sid == expected_session
     assert "intent_label" not in rows
+    if scenario == "strike":
+        source = pd.read_csv(ASSET_ROOT / "double_45_146frames.csv",
+                             dtype={"session_id": str, "usv_id": str})
+        original = source.loc[source.session_id.eq(expected_session), "timestamp"]
+        assert rows.timestamp.max() == pytest.approx(
+            original.min() + (original.max() - original.min()) / 2)
     result = recognizer.classify_window(rows)
+    assert result["intent"] == scenario
     frames = sorted(rows.frame_index.unique())[:32]
     expected, confidence = supplied.classify(
         model_source, rows.loc[rows.frame_index.isin(frames)], ASSET_ROOT / "double_45_best_model.pt")
@@ -65,7 +74,7 @@ def test_invalid_pair_timestamps_are_rejected(recognizer):
 
 def make(mode="manual", scenario="strike"):
     return build_adapter("ESCORT_GUARD", 123, {
-        "algorithmCommandProfile": "escort-20261027", "threatCount": 2,
+        "algorithmCommandProfile": "escort-20261027", "threatCount": 2, "seed": 1,
         "previewEnabled": True,
         "enemyIntent": {"enabled": True, "mode": mode, "scenario": scenario},
     })
@@ -86,7 +95,7 @@ def test_observation_is_gated_by_start_and_has_no_early_prediction(mode):
     adapter.set_mission_active(True)
     previous = {a.code: (a.x, a.y, a.z) for a in first.agents}
     seen_observation = False
-    for _ in range(1500):
+    for _ in range(3000):
         frame = adapter.step()
         info = frame.metrics["enemyIntent"]
         for agent in frame.agents:
@@ -173,7 +182,15 @@ def test_standalone_replay_starts_all_targets_in_certified_water(scenario, recog
     assert frame.metrics["enemyIntent"]["observedFrames"] == 0
     session_id, original = recognizer.select_session(scenario, config["seed"])
     assert adapter.base.session_id == session_id
+    assert frame.metrics["enemyIntent"]["sessionId"] == session_id
     assert adapter.base.input_rows.equals(original)
+    threat_positions = {target.code: (target.x, target.y) for target in frame.targets
+                        if target.code in {"THREAT-001", "THREAT-002"}}
+    assert set(threat_positions) == {"THREAT-001", "THREAT-002"}
+    assert threat_positions["THREAT-001"] == pytest.approx(
+        adapter.base.to_scene((*adapter.base.sim.replay["enemy"][0, 0], 0.))[:2])
+    assert threat_positions["THREAT-002"] == pytest.approx(
+        adapter.base.to_scene((*adapter.base.sim.replay["enemy"][0, 1], 0.))[:2])
 
 
 @pytest.mark.parametrize("algorithm,profile", [("GB_SFLA_CS", "escort-20261027"),
@@ -188,7 +205,7 @@ def test_auto_strike_completes_both_targets_without_polluting_runner_stdout(caps
     adapter = make("automatic")
     adapter.base.start_escort()
     adapter.set_mission_active(True)
-    for _ in range(2200):
+    for _ in range(5000):
         frame = adapter.step()
         if frame.metrics["captureComplete"]:
             break

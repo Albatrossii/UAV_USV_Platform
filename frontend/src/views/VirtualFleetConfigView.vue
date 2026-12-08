@@ -250,18 +250,23 @@ const enemyIntentConfig = ref<EnemyIntentConfig>((restoredIntentLocked ? null : 
   scenario: String(restoredEnemyIntent?.scenario ?? 'random'),
 })
 const replayHistoryKey = `${intentPreferenceKey}:replay-history`
-const replaySessionHistory = ref<string[]>((() => {
+const replaySessionHistory = ref<Record<string, string[]>>((() => {
   try {
     const saved: unknown = JSON.parse(localStorage.getItem(replayHistoryKey) ?? '[]')
-    return Array.isArray(saved) && saved.every(id => typeof id === 'string') ? [...new Set(saved)].slice(-5) : []
-  } catch { return [] }
+    const sessions = Array.isArray(saved) ? saved
+      : saved && typeof saved === 'object' ? (saved as Record<string, unknown>).random : undefined
+    return { random: Array.isArray(sessions) && sessions.every(id => typeof id === 'string')
+      ? [...new Set(sessions)].slice(-5) : [] }
+  } catch { return { random: [] } }
 })())
 watch(() => currentAlgorithmFrame.value?.metrics.enemyIntent, value => {
   const sample = value as Record<string, unknown> | undefined
   if (sample?.scenario !== 'random' || typeof sample.sessionId !== 'string') return
-  const used = replaySessionHistory.value
+  const used = replaySessionHistory.value.random ?? []
   if (used[used.length - 1] === sample.sessionId) return
-  replaySessionHistory.value = used.includes(sample.sessionId) ? [sample.sessionId] : [...used, sample.sessionId].slice(-5)
+  const updated = used.includes(sample.sessionId)
+    ? [sample.sessionId] : [...used, sample.sessionId].slice(-5)
+  replaySessionHistory.value = { random: updated }
   try { localStorage.setItem(replayHistoryKey, JSON.stringify(replaySessionHistory.value)) } catch { /* best-effort */ }
 }, { immediate: true, flush: 'sync' })
 if (forwardScoutEnabled.value) {
@@ -1325,7 +1330,9 @@ function buildAlgorithmPrepareConfig(initialPoses: ScenarioInitialPose[]) {
     adaptiveMultiTarget: isEscortAlgorithm.value,
     algorithmCommandProfile: isEscortAlgorithm.value ? 'escort-20261027' : undefined,
     enemyIntent: isEscortAlgorithm.value && enemyIntentConfig.value.enabled
-      ? { ...enemyIntentConfig.value, excludedSessionIds: [...replaySessionHistory.value] } : undefined,
+      ? { ...enemyIntentConfig.value,
+        excludedSessionIds: enemyIntentConfig.value.scenario === 'random'
+          ? [...(replaySessionHistory.value.random ?? [])] : [] } : undefined,
     forwardScout: isEscortAlgorithm.value && forwardScoutEnabled.value,
     singleDeviceControlEnabled: isSingleDeviceAlgorithm.value,
     startFromShore: true,

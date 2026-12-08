@@ -33,6 +33,16 @@ describe('EnemyIntentPanel', () => {
     expect(wrapper.findAll('select').every(select => select.attributes('disabled') !== undefined)).toBe(true)
   })
 
+  it('shows concise Chinese sample labels and fixed strike selection', () => {
+    const wrapper = mount(EnemyIntentPanel, { props: {
+      modelValue: { enabled: true, mode: 'manual', scenario: 'strike' },
+    } })
+    const options = wrapper.findAll('[aria-label="意图识别演示轨迹"] option').map(option => option.text())
+    expect(options).toEqual(['随机轮换测试轨迹', '集结样本', '规避样本', '打击样本', '监视样本', '跟踪样本'])
+    expect(wrapper.text()).toContain('打击演示固定使用同一条样本')
+    expect(wrapper.text()).not.toContain('九条')
+  })
+
   it('distinguishes model probability, pending action and dataset replay', () => {
     const wrapper = mount(EnemyIntentPanel, { props: {
       modelValue: { enabled: true, mode: 'automatic', scenario: 'strike' },
@@ -45,7 +55,7 @@ describe('EnemyIntentPanel', () => {
     const text = wrapper.get('[role="status"]').text()
     expect(text).toContain('打击 49.0%')
     expect(text).toContain('等待进入感知范围后执行')
-    expect(text).toContain('非实机在线识别')
+    expect(text).toContain('数据集演示回放 · 非实机在线识别')
     expect(wrapper.get('[aria-current="step"]').text()).toContain('等待感知')
   })
 

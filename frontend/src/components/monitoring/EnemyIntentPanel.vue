@@ -70,6 +70,7 @@ const stages = computed(() => ['编队准备', '轨迹观测', '模型判别',
         </label>
         <p class="enemy-intent-note">样本类别仅用于选择演示数据，识别结果由模型给出。自动处置：打击→围捕，跟踪/规避→守卫，其余→护航监视。</p>
         <p v-if="modelValue.scenario === 'random'">每次生成场景随机抽取尚未展示的测试轨迹，五条展示完再开始下一轮。</p>
+        <p v-else-if="modelValue.scenario === 'strike'">打击演示固定使用同一条样本。</p>
       </template>
       <div v-if="result?.enabled" class="enemy-intent-result" role="status" aria-live="polite">
         <ol class="enemy-intent-pipeline" aria-label="意图识别阶段">
@@ -97,7 +98,7 @@ const stages = computed(() => ['编队准备', '轨迹观测', '模型判别',
           <small v-if="result.replayEnded">原轨迹已结束，处置继续</small>
         </template>
         <span v-if="result.status === 'ERROR'" class="enemy-intent-error">{{ result.error }}</span>
-        <small>数据来源：原包测试集回放 · 非实机在线识别</small>
+        <small>数据来源：数据集演示回放 · 非实机在线识别</small>
       </div>
     </div>
   </details>
