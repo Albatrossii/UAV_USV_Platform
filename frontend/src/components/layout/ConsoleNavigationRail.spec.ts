@@ -12,6 +12,7 @@ const navigation = [
   ['/situation', '协同态势'],
   ['/ground-station', '地面站'],
   ['/vision', '光电视觉'],
+  ['/situational-awareness', '态势感知'],
   ['/radar', '雷达态势'],
   ['/devices', '设备管理'],
 ] as const

@@ -3,19 +3,12 @@ import { describe, expect, it } from 'vitest'
 import EnemyIntentPanel from './EnemyIntentPanel.vue'
 
 describe('EnemyIntentPanel', () => {
-  it('describes the replay dataset and the separate reference even before a scene is generated', () => {
+  it('omits the dataset and historical results disclosures', () => {
     const wrapper = mount(EnemyIntentPanel, { props: {
       modelValue: { enabled: false, mode: 'manual', scenario: 'random' },
     } })
-    const dataset = wrapper.get('.enemy-intent-dataset')
-    expect(dataset.get('summary').text()).toBe('数据集说明')
-    expect(dataset.attributes('open')).toBeUndefined()
-    expect(dataset.text()).toContain('模型输出 5 类意图')
-    expect(dataset.text()).toContain('11 类、33 个变体和 99 个样本')
-    const history = wrapper.get('.enemy-intent-history')
-    expect(history.attributes('open')).toBeUndefined()
-    expect(history.findAll('dt').map(item => item.text())).toEqual(['集结', '规避', '打击', '监视', '跟踪'])
-    expect(history.findAll('dd').map(item => item.text())).toEqual(['97.1%', '90.9%', '49.0%', '79.8%', '74.2%'])
+    expect(wrapper.find('.enemy-intent-dataset').exists()).toBe(false)
+    expect(wrapper.find('.enemy-intent-history').exists()).toBe(false)
     expect(wrapper.find('[role="status"]').exists()).toBe(false)
   })
 
@@ -40,6 +33,16 @@ describe('EnemyIntentPanel', () => {
     expect(wrapper.findAll('select').every(select => select.attributes('disabled') !== undefined)).toBe(true)
   })
 
+  it('shows concise Chinese sample labels and fixed strike selection', () => {
+    const wrapper = mount(EnemyIntentPanel, { props: {
+      modelValue: { enabled: true, mode: 'manual', scenario: 'strike' },
+    } })
+    const options = wrapper.findAll('[aria-label="意图识别演示轨迹"] option').map(option => option.text())
+    expect(options).toEqual(['随机轮换测试轨迹', '集结样本', '规避样本', '打击样本', '监视样本', '跟踪样本'])
+    expect(wrapper.text()).toContain('打击演示固定使用同一条样本')
+    expect(wrapper.text()).not.toContain('九条')
+  })
+
   it('distinguishes model probability, pending action and dataset replay', () => {
     const wrapper = mount(EnemyIntentPanel, { props: {
       modelValue: { enabled: true, mode: 'automatic', scenario: 'strike' },
@@ -52,7 +55,7 @@ describe('EnemyIntentPanel', () => {
     const text = wrapper.get('[role="status"]').text()
     expect(text).toContain('打击 49.0%')
     expect(text).toContain('等待进入感知范围后执行')
-    expect(text).toContain('非实机在线识别')
+    expect(text).toContain('数据集演示回放 · 非实机在线识别')
     expect(wrapper.get('[aria-current="step"]').text()).toContain('等待感知')
   })
 

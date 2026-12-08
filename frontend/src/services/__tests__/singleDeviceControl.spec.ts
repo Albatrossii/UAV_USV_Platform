@@ -37,6 +37,20 @@ describe('system overview device commands', () => {
     expect(wait).toHaveBeenCalledExactlyOnceWith(response.commandKey, 90000)
   })
 
+  it('preserves voice request metadata when using the shared overview command path', async () => {
+    issue.mockResolvedValue({ ...response, status: 'SUCCEEDED' })
+    const wait = vi.fn()
+    await expect(issueOverviewDeviceCommand({
+      ...command,
+      commandType: 'UAV_TAKEOFF',
+      payload: { input: 'VOICE', voiceRequestId: 'voice-test-1' },
+    }, wait)).resolves.toBe('SUCCEEDED')
+    expect(JSON.parse(issue.mock.calls[0]![0].payload!)).toEqual({
+      source: 'SYSTEM_OVERVIEW', input: 'VOICE', voiceRequestId: 'voice-test-1',
+    })
+    expect(wait).not.toHaveBeenCalled()
+  })
+
   it('handles an immediate rejection without waiting for the realtime stream', async () => {
     issue.mockResolvedValue({ ...response, status: 'REJECTED' })
     const wait = vi.fn()

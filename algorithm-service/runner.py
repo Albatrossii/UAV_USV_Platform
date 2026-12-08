@@ -72,13 +72,20 @@ def simulation_playback_rate(config: dict) -> float:
     if config.get("standaloneVirtualSimulation") is not True:
         return 1.0
     rate = config.get("simulationPlaybackRate", 1)
-    if isinstance(rate, bool) or not isinstance(rate, (int, float)) or rate not in (1, 2, 4, 8):
-        raise ValueError("仿真演示速度仅支持 1、2、4、8 倍")
+    if isinstance(rate, bool) or not isinstance(rate, (int, float)) or rate not in (1, 2, 4, 8, 16, 32):
+        raise ValueError("仿真演示速度仅支持 1、2、4、8、16、32 倍")
     return float(rate)
 
 
 def simulation_frame_interval(fps: float, config: dict) -> float:
     return 1.0 / (max(1.0, fps) * simulation_playback_rate(config))
+
+
+def update_simulation_playback(config: dict, command: dict) -> None:
+    if config.get("standaloneVirtualSimulation") is not True:
+        raise ValueError("仅独立仿真允许调整演示速度")
+    rate = simulation_playback_rate({**config, "simulationPlaybackRate": command.get("rate")})
+    config["simulationPlaybackRate"] = rate
 
 
 def next_runtime_frame(adapter, config: dict) -> dict:
@@ -284,6 +291,13 @@ def v1_main(args: argparse.Namespace, adapter, config: dict) -> int:
         if command is not None:
             if isinstance(command, MalformedProtocolInput):
                 protocol_error("MALFORMED_MESSAGE", command.detail)
+            elif isinstance(command, dict) and command.get("kind") == "SIMULATION_PLAYBACK_RATE":
+                try:
+                    update_simulation_playback(config, command)
+                    frame_interval = simulation_frame_interval(args.fps, config)
+                    minimum_sleep = 0.0 if simulation_playback_rate(config) > 1 else 0.01
+                except ValueError as error:
+                    protocol_error("INVALID_PLAYBACK_RATE", str(error))
             elif isinstance(command, dict) and command.get("kind") == "DEVICE_COMMAND":
                 receipt = _device_command_receipt(adapter, command, state)
                 if receipt["frame"] is not None:
@@ -406,7 +420,8 @@ def v1_main(args: argparse.Namespace, adapter, config: dict) -> int:
                      "runtimeState": state, "stateVersion": state_version,
                      "lastFrameSequence": last_frame_sequence})
             next_heartbeat = now + 1.0
-        time.sleep(max(minimum_sleep, frame_interval - (time.monotonic() - started)))
+        interval = frame_interval if state == "RUNNING" else 1.0 / max(1.0, args.fps)
+        time.sleep(max(minimum_sleep, interval - (time.monotonic() - started)))
     return 0
 
 
@@ -576,6 +591,14 @@ def main() -> int:
             except queue.Empty:
                 break
             action = str(command.get("action", "")).upper()
+            if command.get("kind") == "SIMULATION_PLAYBACK_RATE":
+                try:
+                    update_simulation_playback(config, command)
+                    frame_interval = simulation_frame_interval(args.fps, config)
+                    minimum_sleep = 0.0 if simulation_playback_rate(config) > 1 else 0.01
+                except ValueError as error:
+                    emit({"event": "playbackError", "detail": str(error)})
+                continue
             if action in {"START", "RESUME"}:
                 if action == "START" and state in {"PREPARED", "PREVIEW"} and hasattr(adapter.base, "start_escort"):
                     adapter.base.start_escort()
@@ -625,7 +648,8 @@ def main() -> int:
                 state = str(frame["terminalStatus"])
                 emit({"event": "stateChanged", "runId": args.run_id, "state": state})
         elapsed = time.perf_counter() - started
-        time.sleep(max(minimum_sleep, frame_interval - elapsed))
+        interval = frame_interval if state == "RUNNING" else 1.0 / max(1.0, args.fps)
+        time.sleep(max(minimum_sleep, interval - elapsed))
     emit({"event": "runtimeStopped", "runId": args.run_id, "state": state})
     return 0
 

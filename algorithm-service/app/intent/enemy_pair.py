@@ -16,6 +16,13 @@ RESPONSE_ACTIONS = {
     "assembly": "escort", "evasion": "guard", "strike": "capture",
     "surveillance": "escort", "tracking": "guard",
 }
+DEMO_SESSION_BY_INTENT = {
+    "assembly": "2335fa4a-af86-4030-911f-2643e1e2a27c",  # radial_rally/sample_03
+    "evasion": "cf20de3b-2c8f-4399-b4ed-c91f533b3f9d",  # split_break/sample_01
+    "strike": "88206372-14be-46ce-a199-00822e62b254",  # direct_axis/sample_03
+    "surveillance": "59fc8939-08aa-4098-8626-c467d8c456db",  # tight_perimeter/sample_01
+    "tracking": "4ace90d4-3dfb-4da6-b822-a4257227977b",  # quarter_follow/sample_03
+}
 
 
 class PairIntentRecognizer:
@@ -36,21 +43,40 @@ class PairIntentRecognizer:
         self.model.load_state_dict(checkpoint["state_dict"], strict=True)
         self.model.eval()
 
-    def select_session(self, scenario="random", seed=42):
+    def select_session(self, scenario="random", seed=None, excluded_sessions=()):
         if scenario not in {"random", *INTENT_NAMES}:
             raise ValueError("不支持的意图演示轨迹")
+        if not isinstance(excluded_sessions, (list, tuple)) or any(not isinstance(sid, str) for sid in excluded_sessions):
+            raise ValueError("演示轨迹历史必须是会话编号列表")
         data = pd.read_csv(ASSET_ROOT / "double_45_146frames.csv",
                            dtype={"session_id": str, "usv_id": str})
-        # Ground-truth labels select a demo fixture only. They never enter the
-        # inference input or determine its output. Training/validation data are
-        # deliberately unavailable to the demo selector.
-        candidates = [sid for sid in model_source.ORIGINAL_SPLIT["test"]
-                      if scenario == "random" or data.loc[
-                          data.session_id == sid, "intent_label"].eq(scenario).all()]
+        # Labels select one fixed demo fixture only. Random demos remain within
+        # the original held-out test split. Labels never enter inference.
+        if scenario == "random":
+            candidates = list(model_source.ORIGINAL_SPLIT["test"])
+        else:
+            selected = DEMO_SESSION_BY_INTENT[scenario]
+            selected_rows = data.loc[data["session_id"].eq(selected)]
+            if (selected_rows.empty
+                    or not selected_rows["intent_label"].eq(scenario).all()):
+                raise ValueError(f"固定演示样本缺失或类别不匹配：{scenario}/{selected}")
+            candidates = [selected]
         if not candidates:
-            raise ValueError("所选类别没有原始测试轨迹")
+            raise ValueError("所选类别没有可用回放轨迹")
+        if seed is None:
+            remaining = [sid for sid in candidates if sid not in excluded_sessions]
+            if remaining:
+                candidates = remaining
+            elif excluded_sessions and len(candidates) > 1:
+                # Begin a new cycle without immediately repeating its last sample.
+                candidates = [sid for sid in candidates if sid != excluded_sessions[-1]]
         sid = str(np.random.default_rng(seed).choice(candidates))
         rows = data.loc[data.session_id == sid].drop(columns=["intent_label"]).copy()
+        if scenario == "strike":
+            # Match the selected intent-only script: this demo's source clock
+            # is compressed by 2 before deriving motion features.
+            start = rows["timestamp"].min()
+            rows["timestamp"] = start + (rows["timestamp"] - start) / 2.0
         self.validate_rows(rows)
         return sid, rows
 

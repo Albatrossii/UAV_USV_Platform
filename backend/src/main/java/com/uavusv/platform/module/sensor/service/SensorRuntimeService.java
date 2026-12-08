@@ -1,8 +1,10 @@
 package com.uavusv.platform.module.sensor.service;
 
 import com.fasterxml.jackson.databind.JsonNode;
+import com.fasterxml.jackson.databind.node.ObjectNode;
 import com.uavusv.platform.module.sensor.dto.RadarItemResponse;
 import com.uavusv.platform.module.sensor.dto.RadarOverviewResponse;
+import com.uavusv.platform.module.sensor.dto.San60SpatialResponse;
 import org.springframework.stereotype.Service;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -28,6 +30,7 @@ public class SensorRuntimeService {
     private final Map<String, RadarState> radars = new LinkedHashMap<>();
     private final Map<String, SpectrumState> spectra = new LinkedHashMap<>();
     private final Map<String, LatestPointCloudFrame> latestPointCloudFrames = new LinkedHashMap<>();
+    private San60SpatialState latestSan60Spatial;
 
     public SensorRuntimeService() {
         this(Clock.systemUTC());
@@ -103,9 +106,7 @@ public class SensorRuntimeService {
     }
 
     public synchronized void observeSpectrumFrame(JsonNode frame) {
-        JsonNode data = frame.has("data") && frame.path("data").isObject()
-                ? frame.path("data")
-                : frame;
+        JsonNode data = spectrumData(frame);
         JsonNode powersNode = data.path("powers_dbm");
         if (!powersNode.isArray() || powersNode.isEmpty()) {
             return;
@@ -149,6 +150,11 @@ public class SensorRuntimeService {
                 List.copyOf(powers)
         );
         spectra.put(cacheKey, state);
+        Long spatialSequence = optionalLong(data, "sequence");
+        if (spatialSequence == null) {
+            spatialSequence = optionalLong(frame, "sequence");
+        }
+        observeSan60SpatialFrame(data, now, vehicleId, streamId, spatialSequence);
         if (firstFrame) {
             log.info(
                     "SAN60 spectrum stream online vehicle={} sensor={} stream={} gatewaySeq={} san60Seq={} points={} bandHz={}-{} binHz={} peakHz={} peakDbm={} tempC={}",
@@ -158,6 +164,78 @@ public class SensorRuntimeService {
             );
         }
     }
+
+    /**
+     * Gateway deployments have used both a direct spectrum envelope and a
+     * generic {"frame": {"data": ...}} wrapper. Keep the sensor service
+     * tolerant of either shape so the bridge and ROS WebSocket share one path.
+     */
+    private static JsonNode spectrumData(JsonNode frame) {
+        JsonNode candidate = frame;
+        for (int depth = 0; depth < 3 && candidate != null && candidate.isObject(); depth++) {
+            JsonNode data = candidate.path("data");
+            if (data.isObject()) {
+                return data;
+            }
+            JsonNode nestedFrame = candidate.path("frame");
+            if (!nestedFrame.isObject()) {
+                break;
+            }
+            candidate = nestedFrame;
+        }
+        return candidate == null ? frame : candidate;
+    }
+
+    private void observeSan60SpatialFrame(
+            JsonNode data,
+            long receivedAtMs,
+            String vehicleId,
+            String streamId,
+            Long sequence
+    ) {
+        JsonNode spatial = data.path("spatial");
+        if (!spatial.isObject()) {
+            return;
+        }
+        JsonNode track = spatial.path("track");
+        JsonNode cells = spatial.path("cells");
+        JsonNode field = spatial.path("field");
+        if (!track.isArray() || !cells.isArray() || !field.isArray()
+                || track.size() > 600 || cells.size() > 1800 || field.size() > 1800) {
+            return;
+        }
+        ObjectNode spatialCopy = spatial.deepCopy();
+        latestSan60Spatial = new San60SpatialState(
+                receivedAtMs,
+                sequence,
+                vehicleId,
+                streamId,
+                spatialCopy
+        );
+    }
+
+    public synchronized San60SpatialResponse san60SpatialOverview() {
+        if (latestSan60Spatial == null) {
+            return new San60SpatialResponse(false, 0, null, "", "", null);
+        }
+        long now = clock.millis();
+        return new San60SpatialResponse(
+                now - latestSan60Spatial.receivedAtMs <= FRESH_RADAR_MILLIS,
+                latestSan60Spatial.receivedAtMs,
+                latestSan60Spatial.sequence,
+                latestSan60Spatial.vehicleId,
+                latestSan60Spatial.streamId,
+                latestSan60Spatial.spatial.deepCopy()
+        );
+    }
+
+    private record San60SpatialState(
+            long receivedAtMs,
+            Long sequence,
+            String vehicleId,
+            String streamId,
+            JsonNode spatial
+    ) {}
 
     public synchronized RadarOverviewResponse radarOverview() {
         long now = clock.millis();

@@ -15,7 +15,7 @@ import {
 import { nearestOfflineZoom, offlineMapContainsPoint, offlineMapCoversTile, parseOfflineMap, type OfflineMap } from './offlineMap'
 
 type MapTool = 'pan' | 'waypoint' | 'takeoff' | 'roi' | 'fence' | 'rally'
-type Basemap = 'overview' | 'offline' | 'street'
+type Basemap = 'overview' | 'offline' | 'street' | 'satellite'
 type PointerGesture = { id: number; start: WorldPoint; center: WorldPoint }
 type MapTile = { key: string; url: string; left: number; top: number; size: number }
 
@@ -33,6 +33,7 @@ const overviewMaxZoom = 4 // The bundled 4096 px image has one source pixel per 
 const tileSize = 256
 const worldCenter = { x: 0.5, y: 0.5 }
 const defaultXyz = 'https://tile.openstreetmap.org/{z}/{x}/{y}.png'
+const satelliteXyz = 'https://services.arcgisonline.com/ArcGIS/rest/services/World_Imagery/MapServer/tile/{z}/{y}/{x}'
 const xyzTemplate = (import.meta.env.VITE_GROUND_STATION_XYZ_TILES as string | undefined)?.trim() || defaultXyz
 const xyzAttribution = (import.meta.env.VITE_GROUND_STATION_XYZ_ATTRIBUTION as string | undefined)?.trim()
 const isOsm = xyzTemplate === defaultXyz
@@ -60,7 +61,7 @@ const basemap = ref<Basemap>('overview')
 const offlineMap = shallowRef<OfflineMap | null>(null)
 const loadingOfflineMap = ref(true)
 const networkAvailable = ref(navigator.onLine)
-const showingSatellite = ref(props.defaultSatellite === true && props.tool === 'pan' && networkAvailable.value)
+const showingSatellite = ref(false)
 const loadedTiles = ref(new Set<string>())
 const satellite = ref<'loading' | 'ready' | 'unavailable'>('loading')
 const failedTiles = ref(new Set<string>())
@@ -318,7 +319,7 @@ const viewportTiles = computed(() => {
         key: `${layer}/${zoom}/${column}/${row}`,
         url: map
           ? `${offlineMapBase}/tiles/${zoom}/${x}/${row}.${map.tileExtension}`
-          : xyzTemplate.replace('{z}', String(zoom)).replace('{x}', String(x)).replace('{y}', String(row)),
+          : (layer === 'satellite' ? satelliteXyz : xyzTemplate).replace('{z}', String(zoom)).replace('{x}', String(x)).replace('{y}', String(row)),
         left: (column - left * count) * size,
         top: (row - top * count) * size,
         size,
@@ -351,6 +352,10 @@ const mapStatus = computed(() => {
     if (failed && failed === tiles.length) return '在线街道底图不可用'
     return failed ? '部分在线街道瓦片不可用' : '在线街道底图'
   }
+  if (basemap.value === 'satellite') {
+    if (failed && failed === tiles.length) return '在线卫星影像不可用'
+    return failed ? '部分卫星瓦片不可用' : '卫星实景 · 可添加点位'
+  }
   if (satellite.value === 'loading') return '载入全球卫星概览'
   if (satellite.value === 'unavailable') return '地图网格'
   return '全球卫星概览 · 离线'
@@ -368,10 +373,13 @@ function setBasemap(layer: Basemap) {
 function selectBasemap(event: Event) {
   const layer = (event.currentTarget as HTMLSelectElement).value
   if (layer === 'satellite') {
-    if (networkAvailable.value) showingSatellite.value = true
+    if (networkAvailable.value) {
+      showPlanningMap()
+      setBasemap('satellite')
+    }
     return
   }
-  if (layer !== 'overview' && layer !== 'offline' && layer !== 'street') return
+  if (layer !== 'overview' && layer !== 'offline' && layer !== 'street' && layer !== 'satellite') return
   showPlanningMap()
   mapTouched = true
   if (layer === 'overview' && basemap.value === 'overview') fitWorldOverview()
@@ -392,7 +400,7 @@ function updateNetworkAvailability() {
   networkAvailable.value = navigator.onLine
   if (networkAvailable.value) return
   showPlanningMap()
-  if (basemap.value === 'street') {
+  if (basemap.value === 'street' || basemap.value === 'satellite') {
     if (offlineMap.value) centerOfflineMap()
     else setBasemap('overview')
   }
@@ -491,6 +499,11 @@ onMounted(() => {
   }
   measure()
   resetView()
+  if (props.defaultSatellite && networkAvailable.value) {
+    mapTouched = true
+    setBasemap('satellite')
+    setCamera(projectMapCoordinate({ lat: 29.5346, lon: 106.6065 }), 17)
+  }
   void loadOfflineMap()
   if (surface.value && typeof ResizeObserver !== 'undefined') {
     observer = new ResizeObserver(measure)
@@ -638,6 +651,7 @@ defineExpose({ fitFeatures, resetView, showPlanningMap })
           <a v-if="isOsm" href="https://www.openstreetmap.org/copyright" target="_blank" rel="noopener noreferrer">© OpenStreetMap contributors</a>
           <span v-else>{{ xyzAttribution || '街道瓦片' }}</span>
         </template>
+        <span v-if="basemap === 'satellite'">© Esri, Maxar, Earthstar Geographics, GIS User Community</span>
         <span v-if="basemap === 'offline' && offlineMap">{{ offlineMap.attribution }}</span>
         <span v-if="basemap === 'overview' && satellite === 'ready'">NASA Earth Observatory</span>
       </div>

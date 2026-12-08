@@ -31,14 +31,14 @@ export function issueSingleDeviceCommand(command: SingleDeviceCommand): Promise<
 }
 
 export async function issueOverviewDeviceCommand(
-  command: { commandType: VehicleCommandType; deviceCode: string; label: string },
+  command: { commandType: VehicleCommandType; deviceCode: string; label: string; payload?: Record<string, unknown> },
   waitForCommandResult: (commandKey: string, timeoutMs: number) => Promise<string>,
 ): Promise<RuntimeCommandStatus> {
   try {
     const result = await issueSingleDeviceCommand({
       commandType: command.commandType,
       deviceCode: command.deviceCode,
-      payload: JSON.stringify({ source: 'SYSTEM_OVERVIEW' }),
+      payload: JSON.stringify({ source: 'SYSTEM_OVERVIEW', ...(command.payload ?? {}) }),
       detail: `${command.label} / ${command.deviceCode}`,
       runtimeScope: 'SYSTEM_OVERVIEW',
       runtimeInstanceId: OVERVIEW_RUNTIME_INSTANCE_ID,
