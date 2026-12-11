@@ -139,8 +139,10 @@ class CommandEscortAdapter(AlgorithmAdapter):
             return np.linalg.norm(point - start - fraction * delta)
 
         left, right, bottom, top = layout.shore_bounds
+        # The Unity preview safety-holds the scout convoy at the regular berth offset.
+        staging_distance = 140 if self.config.get("forwardScout") is True else 70
         for offset in (0, 40, -40, 65, -65, 90, -90):
-            candidate = berth + direction * 70 + sideways * offset
+            candidate = berth + direction * staging_distance + sideways * offset
             # The original scene's seaward side, outside the pad rectangle
             # and the swept berth approach corridors (including hull margin).
             shore_clearance = (left - candidate[0] if direction[0] < 0 else candidate[0] - right) \
@@ -343,14 +345,14 @@ class CommandEscortAdapter(AlgorithmAdapter):
             "captureRadiusM": source.GBSFLACS_CAPTURE_RADIUS * self.scale,
             "hullSafetyAdjustedCount": self._safety_adjusted,
             "hullClearanceSatisfied": self._clearance_satisfied,
-            "captureComplete": all(t.state == "captured" for t in self.sim.threats),
+            "captureComplete": bool(self.sim.threats) and all(t.state == "captured" for t in self.sim.threats),
             "algorithmMode": "CAPTURE" if self.sim.gbsflacs_active or self.sim.capture_success else "PURSUIT" if self.sim.pursuit_assignments else "ESCORT" if self.sim.escort_only else "GUARD",
             "operatorHold": bool(self.unavailable),
             "fixedAssignments": {self.code_for(self.sim.platforms[i].identifier): f"THREAT-{t:03d}" for i, t in self.sim.manual_capture_assignments.items()},
             "deviceAlgorithmStates": {a.code: {"role": a.role, "targetCode": a.assignedTargetCode} for a in agents},
             "threatCount": len(self.sim.threats), "visibleThreatCount": len(self.sim.spawned_threats),
             "capturedThreatCount": sum(t.state == "captured" for t in self.sim.threats),
-            "progress": sum(t.state == "captured" for t in self.sim.threats) / len(self.sim.threats),
+            "progress": sum(t.state == "captured" for t in self.sim.threats) / max(1, len(self.sim.threats)),
         }
         return RuntimeFrame(self.run_id, self.code, self.sequence, int(time.time()*1000), self.sim.phase,
                             agents, targets, metrics=metrics)

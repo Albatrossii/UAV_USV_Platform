@@ -81,6 +81,14 @@ def simulation_frame_interval(fps: float, config: dict) -> float:
     return 1.0 / (max(1.0, fps) * simulation_playback_rate(config))
 
 
+def start_escort_for_run(adapter, action: str) -> None:
+    base = adapter.base
+    if hasattr(base, "start_escort") and (
+        action == "START" or getattr(base.sim, "startup_state", None) == "standby"
+    ):
+        base.start_escort()
+
+
 def update_simulation_playback(config: dict, command: dict) -> None:
     if config.get("standaloneVirtualSimulation") is not True:
         raise ValueError("仅独立仿真允许调整演示速度")
@@ -378,8 +386,7 @@ def v1_main(args: argparse.Namespace, adapter, config: dict) -> int:
                                     adapter.set_mission_active(True)
                                     state = "RUNNING"
                             elif action in {"START", "RESUME"}:
-                                if action == "START" and hasattr(adapter.base, "start_escort"):
-                                    adapter.base.start_escort()
+                                start_escort_for_run(adapter, action)
                                 adapter.set_mission_active(True)
                                 state = "RUNNING"
                             elif action == "PAUSE":
@@ -436,6 +443,11 @@ def build_adapter(algorithm: str, run_id: int, config: dict):
     if isinstance(intent_config, dict) and intent_config.get("enabled") is True:
         if base_algorithm != "ESCORT_GUARD" or config.get("algorithmCommandProfile") != "escort-20261027":
             raise ValueError("敌艇意图识别仅支持当前 ESCORT_GUARD 护航指令配置")
+    if config.get("forwardScout") is True:
+        if base_algorithm != "ESCORT_GUARD" or config.get("algorithmCommandProfile") != "escort-20261027":
+            raise ValueError("单机前方探索仅支持当前 ESCORT_GUARD 护航指令配置")
+        if isinstance(intent_config, dict) and intent_config.get("enabled") is True:
+            raise ValueError("单机前方探索不能与双艇意图回放同时启用")
     if config.get("startFromShore") is True:
         target_poses = [
             pose for pose in config.get("initialPoses", [])
@@ -499,7 +511,10 @@ def build_adapter(algorithm: str, run_id: int, config: dict):
     if config.get("algorithmCommandProfile") in {"escort-20261020", "escort-20261027"}:
         if base_algorithm != "ESCORT_GUARD":
             raise ValueError("Command profile requires ESCORT_GUARD")
-        if isinstance(intent_config, dict) and intent_config.get("enabled") is True:
+        if config.get("forwardScout") is True:
+            from app.adapters.forward_scout import ForwardScoutAdapter
+            adapter = ForwardScoutAdapter(run_id, planner_config)
+        elif isinstance(intent_config, dict) and intent_config.get("enabled") is True:
             try:
                 from app.adapters.intent_escort import IntentEscortAdapter
             except ModuleNotFoundError as error:
@@ -562,6 +577,8 @@ def main() -> int:
     ).start()
     preview_enabled = bool(config.get("previewEnabled", False)) and not args.autostart
     state = "RUNNING" if args.autostart else "PREVIEW" if preview_enabled else "PREPARED"
+    if args.autostart and config.get("forwardScout") is True:
+        start_escort_for_run(adapter, "START")
     adapter.set_mission_active(state == "RUNNING" if config.get("startFromShore") is True else state != "PREVIEW")
     emit({"event": "runtimeReady", "runId": args.run_id, "algorithmCode": args.algorithm, "state": state})
     # Publish the authoritative initial pose while the run is still prepared.
@@ -590,6 +607,9 @@ def main() -> int:
                     emit({"event": "playbackError", "detail": str(error)})
                 continue
             if action in {"START", "RESUME"}:
+                # The legacy control path must issue H as well as mark the run
+                # active; otherwise the intent replay remains in standby forever.
+                start_escort_for_run(adapter, action)
                 adapter.set_mission_active(True)
                 state = "RUNNING"
             elif action == "PAUSE":

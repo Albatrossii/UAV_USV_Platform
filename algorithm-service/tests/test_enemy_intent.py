@@ -9,7 +9,7 @@ pytest.importorskip("pandas")
 from app.intent.enemy_pair import ASSET_ROOT, PairIntentRecognizer
 from app.vendor.intent_20261117 import GBCSSFLA as supplied
 from app.vendor.intent_20261117 import double_45_transformer as model_source
-from runner import build_adapter
+from runner import build_adapter, start_escort_for_run
 from app.navigation.usv_return import NativeReturnPlanner
 from test_shore_departure import shore_config
 
@@ -69,6 +69,16 @@ def make(mode="manual", scenario="strike"):
         "previewEnabled": True,
         "enemyIntent": {"enabled": True, "mode": mode, "scenario": scenario},
     })
+
+
+def test_start_and_resume_release_standby_escort():
+    adapter = make()
+    assert adapter.base.sim.startup_state == "standby"
+    start_escort_for_run(adapter, "START")
+    assert adapter.base.sim.startup_state == "forming"
+    adapter.base.sim.startup_state = "standby"
+    start_escort_for_run(adapter, "RESUME")
+    assert adapter.base.sim.startup_state == "forming"
 
 
 @pytest.mark.parametrize("mode", ["manual", "automatic"])

@@ -11,10 +11,12 @@ const props = defineProps<{
   trackHistory?: EnemyTrackHistory
   renderedTrackHistory?: EnemyTrackHistory
   targetView?: UnityTargetView | null
+  docked?: boolean
 }>()
 const history = shallowRef(emptyEnemyTracks())
 const renderedHistory = shallowRef(emptyEnemyTracks())
 const targetView = computed(() => props.targetView?.runId === props.frame?.runId ? props.targetView : null)
+const cameraView = computed(() => props.docked ? null : targetView.value)
 watch(targetView, view => {
   if (!view) return
   const sequence = renderedHistory.value.runId === view.runId ? renderedHistory.value.sequence + 1 : 1
@@ -29,7 +31,7 @@ const showTracks = ref(true)
 const collapsed = ref(false)
 const panel = ref<HTMLElement | null>(null)
 const position = ref<{ x: number; y: number } | null>(null)
-const panelStyle = computed(() => position.value
+const panelStyle = computed(() => !props.docked && position.value
   ? { left: `${position.value.x}px`, top: `${position.value.y}px`, right: 'auto' } : undefined)
 let drag: { id: number; x: number; y: number; left: number; top: number } | null = null
 let resizeObserver: ResizeObserver | undefined
@@ -45,7 +47,7 @@ function movePanel(x: number, y: number) {
   if (position.value?.x !== next.x || position.value?.y !== next.y) position.value = next
 }
 function startDrag(event: PointerEvent) {
-  if (event.button !== 0 || (event.target as HTMLElement).closest('button')) return
+  if (props.docked || event.button !== 0 || (event.target as HTMLElement).closest('button')) return
   const element = panel.value
   if (!element) return
   drag = { id: event.pointerId, x: event.clientX, y: event.clientY, left: element.offsetLeft, top: element.offsetTop }
@@ -67,7 +69,7 @@ function stopDrag(event: PointerEvent) {
   if (header.hasPointerCapture(event.pointerId)) header.releasePointerCapture(event.pointerId)
 }
 function moveWithKeyboard(event: KeyboardEvent) {
-  if (event.target !== event.currentTarget || !panel.value) return
+  if (props.docked || event.target !== event.currentTarget || !panel.value) return
   if (event.key === 'Home') {
     position.value = null
     event.preventDefault()
@@ -81,7 +83,7 @@ function moveWithKeyboard(event: KeyboardEvent) {
 }
 watch(panel, element => {
   resizeObserver?.disconnect()
-  if (!element || typeof ResizeObserver === 'undefined') return
+  if (props.docked || !element || typeof ResizeObserver === 'undefined') return
   resizeObserver = new ResizeObserver(() => {
     if (position.value) movePanel(position.value.x, position.value.y)
   })
@@ -115,7 +117,9 @@ const status = computed(() => {
   if (props.missionState === 'PAUSED') return '演示已暂停'
   if (stale.value && !paused.value) return '等待新轨迹数据'
   if (!intentEnabled.value) return '意图识别未启用'
-  return ({ WAITING: props.frame?.metrics.startupState === 'forming' ? '编队中 · 完成后观测' : '等待启动 · 准备观测',
+  if (result.value?.status === 'WAITING' && props.missionState !== 'RUNNING')
+    return props.docked ? '场景预览 · 待观测' : '场景预览 · 点击“编队护航（H）”启动观测'
+  return ({ WAITING: props.frame?.metrics.startupState === 'forming' ? '编队中 · 完成后观测' : '等待护航编队启动',
     OBSERVING: '轨迹观测中', RECOGNIZED: '意图已识别',
     ERROR: '识别未完成', CANCELLED: '观测已取消' } as Record<string, string>)[String(result.value?.status)] ?? '等待识别数据'
 })
@@ -139,18 +143,18 @@ const mapView = computed(() => {
   return { x: (minX + maxX) / 2, y: (minY + maxY) / 2, scale: Math.min(mapWidth / width, mapHeight / height) }
 })
 const viewport = computed(() => {
-  const aspect = targetView.value?.aspect
+  const aspect = cameraView.value?.aspect
   if (!aspect) return { x: 0, y: 0, width: 320, height: 230 }
   const width = Math.min(320, 230 * aspect)
   const height = width / aspect
   return { x: (320 - width) / 2, y: (230 - height) / 2, width, height }
 })
 function point(p: { x: number; y: number; z?: number }) {
-  if (!targetView.value) return {
+  if (!cameraView.value) return {
     x: mapCenter.x + (p.x - mapView.value.x) * mapView.value.scale,
     y: mapCenter.y - (p.y - mapView.value.y) * mapView.value.scale,
   }
-  const position = projectUnityTarget(targetView.value.projection, p)
+  const position = projectUnityTarget(cameraView.value.projection, p)
   const { x, y, width, height } = viewport.value
   return position && { x: x + position.x * width, y: y + position.y * height }
 }
@@ -164,7 +168,7 @@ function marker(p: { x: number; y: number; z?: number }) {
     && q.y >= viewport.value.y && q.y <= viewport.value.y + viewport.value.height ? q : null
 }
 function markerAngle(target: { x: number; y: number; z: number; heading: number }) {
-  if (!targetView.value) return 90 - target.heading
+  if (!cameraView.value) return 90 - target.heading
   const radians = target.heading * Math.PI / 180
   const from = point(target)
   const to = point({ x: target.x + Math.cos(radians), y: target.y + Math.sin(radians), z: target.z })
@@ -183,29 +187,32 @@ const distance = (points: Array<{ x: number; y: number }>) => points.reduce((sum
 </script>
 
 <template>
-  <section v-if="visible" ref="panel" class="intent-telemetry" :style="panelStyle" :class="{ live, collapsed }" aria-label="敌艇轨迹与意图态势">
-    <header tabindex="0" aria-label="拖动轨迹窗口，方向键移动，Home 键复位" title="拖动标题栏移动窗口，Home 键复位"
+  <section v-if="visible" ref="panel" class="intent-telemetry" :style="panelStyle" :class="{ live, collapsed, docked }"
+    :aria-label="docked ? '敌艇轨迹小图' : '敌艇轨迹与意图态势'">
+    <header :tabindex="docked ? undefined : 0"
+      :aria-label="docked ? undefined : '拖动轨迹窗口，方向键移动，Home 键复位'"
+      :title="docked ? undefined : '拖动标题栏移动窗口，Home 键复位'"
       @pointerdown="startDrag" @pointermove="dragPanel" @pointerup="stopDrag" @pointercancel="stopDrag" @lostpointercapture="drag = null"
-      @keydown="moveWithKeyboard"><div><span class="signal" /> <strong>敌艇轨迹与意图</strong></div>
-      <button v-if="position" type="button" aria-label="复位轨迹窗口" @click="position = null">复位</button>
+      @keydown="moveWithKeyboard"><div><span class="signal" /> <strong>{{ docked ? '敌艇轨迹小图' : '敌艇轨迹与意图' }}</strong></div>
+      <button v-if="!docked && position" type="button" aria-label="复位轨迹窗口" @click="position = null">复位</button>
       <button type="button" :aria-expanded="!collapsed" @click="collapsed = !collapsed">{{ collapsed ? '展开' : '收起' }}</button>
     </header>
     <template v-if="!collapsed">
       <div class="intent-status"><b>{{ status }}</b><span>{{ frame?.metrics.simulationPlaybackRate ?? 1 }}× 演示</span></div>
-      <div v-if="intentEnabled && result?.status === 'RECOGNIZED'" class="intent-verdict" role="status">
+      <div v-if="!docked && intentEnabled && result?.status === 'RECOGNIZED'" class="intent-verdict" role="status">
         <strong>{{ result.intentName }} <small>{{ (Number(result.confidence) * 100).toFixed(1) }}%</small></strong><span>{{ action }}</span>
       </div>
-      <div v-else-if="intentEnabled" class="intent-observation"><span>观测 {{ result?.observedFrames ?? 0 }}/{{ result?.windowLength ?? 32 }} 帧</span>
+      <div v-else-if="!docked && intentEnabled" class="intent-observation"><span>{{ result?.status === 'WAITING' && missionState !== 'RUNNING' ? '预览中 · 观测尚未开始' : `观测 ${result?.observedFrames ?? 0}/${result?.windowLength ?? 32} 帧` }}</span>
         <progress :value="progress" max="100" aria-label="主画面意图观测进度" />
       </div>
-      <svg viewBox="0 0 320 230" role="img" :aria-label="targetView ? '与 Unity 主画面同视角的敌艇轨迹' : '正北朝上的敌艇轨迹平面图'">
+      <svg viewBox="0 0 320 230" role="img" :aria-label="cameraView ? '与 Unity 主画面同视角的敌艇轨迹' : '正北朝上的敌艇轨迹平面图'">
         <defs>
           <pattern id="enemy-track-grid" width="28" height="28" patternUnits="userSpaceOnUse"><path d="M28 0H0V28" fill="none" stroke="#28505b" stroke-width=".5" /></pattern>
           <clipPath id="enemy-track-viewport"><rect v-bind="viewport" /></clipPath>
         </defs>
         <rect v-bind="viewport" fill="url(#enemy-track-grid)" />
-        <text x="10" y="18" class="north">{{ targetView ? 'Unity 主视角' : '北 ↑ · 俯视' }}</text>
-        <text v-if="!targetView" x="310" y="220" text-anchor="end" class="scale">横向视域 {{ (320 / mapView.scale).toFixed(0) }} m</text>
+        <text x="10" y="18" class="north">{{ cameraView ? 'Unity 主视角' : '北 ↑ · 俯视' }}</text>
+        <text v-if="!cameraView" x="310" y="220" text-anchor="end" class="scale">横向视域 {{ (320 / mapView.scale).toFixed(0) }} m</text>
         <g v-for="track in plottedTracks" :key="track.code" :style="{ color: trackColor(track.code) }">
           <g v-if="showTracks" clip-path="url(#enemy-track-viewport)">
             <polyline :points="path(track.points, track.target.z)" fill="none" stroke="currentColor" stroke-width="2" opacity=".7" :data-track="track.code" />
@@ -254,4 +261,34 @@ header{cursor:grab;touch-action:none;user-select:none}header:active{cursor:grabb
   .track-records{display:none}
   footer{padding:5px 10px;font-size:8px}
 }
+.intent-telemetry.docked {
+  position: static;
+  width: 100%;
+  min-width: 0;
+  max-width: none;
+  max-height: none;
+  overflow: hidden;
+  border-color: #1e444d;
+  border-radius: 6px;
+  background: #0b2026;
+  box-shadow: none;
+  backdrop-filter: none;
+}
+.docked header {
+  min-height: 34px;
+  padding: 5px 8px;
+  border-color: #1e444d;
+  background: #102930;
+  cursor: default;
+  touch-action: auto;
+  user-select: auto;
+}
+.docked header strong { font-size: 11px; }
+.docked header button { flex: 0 0 auto; }
+.docked .intent-status { align-items: center; gap: 5px; padding: 6px 8px 4px; }
+.docked svg { width: calc(100% - 16px); height: auto; max-height: 180px; margin: 0 8px; }
+.docked svg text { font-size: 12px; }
+.docked .track-tools { padding: 4px 8px; }
+.docked .track-records { display: grid; padding: 0 8px 6px; }
+.docked footer { padding: 5px 8px; border-color: #1e444d; font-size: 9px; }
 </style>

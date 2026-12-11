@@ -736,7 +736,7 @@ describe('VoiceIntelligenceInput refined mode', () => {
     wrapper.unmount()
   })
 
-  it('keeps editable text while removing idle buttons and examples in compact mode', async () => {
+  it('keeps editable text and quick phrases while hiding the idle preview button in compact mode', async () => {
     const wrapper = mountRefined()
     try {
       await wrapper.setProps({ compact: true })
@@ -744,9 +744,10 @@ describe('VoiceIntelligenceInput refined mode', () => {
       expect(wrapper.get('.refined-capture-title').text()).toBe('点击录音')
       expect(wrapper.get('.refined-capture-note').text()).toContain('说完点击结束，自动执行')
       expect(wrapper.get('textarea').attributes('placeholder')).toBe('如：一号无人机悬停')
-      expect(wrapper.findAll('.refined-examples button')).toHaveLength(0)
+      const shortcuts = wrapper.get('[aria-label="常用快捷口令"]')
+      expect(shortcuts.findAll('button')).toHaveLength(3)
       expect(wrapper.find('.refined-preview').exists()).toBe(false)
-      await wrapper.get('textarea').setValue('开始任务，然后让一号无人机悬停。')
+      await shortcuts.get('button').trigger('click')
       expect((wrapper.get('textarea').element as HTMLTextAreaElement).value).toBe('开始任务，然后让一号无人机悬停。')
       expect(wrapper.get('.refined-capture-title').text()).toBe('文字已就绪')
       await wrapper.get('textarea').setValue('一号无人机悬停')

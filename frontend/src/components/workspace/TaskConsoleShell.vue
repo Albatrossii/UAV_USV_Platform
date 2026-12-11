@@ -122,6 +122,10 @@ const emit = defineEmits<{
   cursor: pointer;
 }
 .task-console-reopen span { writing-mode: vertical-rl; font-size: 11px; letter-spacing: .08em; }
+.task-console-head button:focus-visible, .task-console-reopen:focus-visible {
+  outline: 2px solid #2dd4bf;
+  outline-offset: -2px;
+}
 
 :deep(.task-console-section) {
   min-width: 0;

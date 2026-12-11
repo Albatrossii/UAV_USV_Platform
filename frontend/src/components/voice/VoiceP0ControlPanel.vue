@@ -1264,7 +1264,8 @@ onBeforeUnmount(() => {
         @voice-candidate="handleAutomaticVoiceCandidate"
         @execute-candidate="handleRefinedAutomaticVoiceCandidate"
       >
-        <section v-if="activeProposal && proposal && !refinedAutomaticRunning && proposal.proposalId !== refinedAutomaticPlanId" class="refined-plan" aria-label="指令预览">
+        <section v-if="activeProposal && proposal && !refinedAutomaticRunning && proposal.proposalId !== refinedAutomaticPlanId"
+          class="refined-plan" :class="{ 'is-high-risk': refinedHighRisk && !autoExecuteSimulationVoice }" aria-label="指令预览">
           <div class="refined-section-title"><h3>{{ proposal.proposalId === refinedRestoredProposalId ? '恢复的待确认指令' : '指令预览' }}</h3><span>{{ proposal.plan.action === 'SEQUENCE' ? '受控顺序指令' : '单步指令' }}</span></div>
           <ol>
             <li v-for="step in refinedPlanSteps" :key="step.index"><b>{{ step.index + 1 }}</b><span>{{ step.label }}</span></li>
@@ -1527,14 +1528,16 @@ onBeforeUnmount(() => {
 @media (max-height:850px) and (min-width:801px) { .voice-refined .refined-head { min-height:53px; padding-block:14px; } .refined-content { padding:16px 18px; gap:12px; } }
 @media (max-width:500px) { .refined-content { padding:18px; } }
 .voice-p0.voice-refined.voice-compact { min-height:0; min-width:0; background:transparent; }
-.voice-compact .refined-content { flex:initial; gap:9px; padding:0; }
-.voice-compact .refined-plan { margin-top:0; padding-top:10px; }
+.voice-compact .refined-content { flex:initial; gap:8px; padding:0; }
+.voice-compact .refined-plan { margin:0; padding:8px; border:1px solid #1e444d; border-radius:7px; background:#102930; }
+.voice-compact .refined-plan.is-high-risk { border-color:#81633e; background:#27261f; }
 .voice-compact .refined-section-title { flex-wrap:wrap; gap:4px 8px; margin-bottom:8px; }
 .voice-compact .refined-plan ol { gap:7px; }
 .voice-compact .refined-plan li { align-items:flex-start; gap:7px; font-size:11px; line-height:1.55; }
 .voice-compact .refined-plan li b { width:21px; height:21px; }
 .voice-compact .refined-plan li > span { min-width:0; }
 .voice-compact .refined-plan-note { margin:8px 0; }
+.voice-compact .refined-plan-note span { border-radius:4px; padding:1px 5px; color:#e3d5af; background:#40372a; font-variant-numeric:tabular-nums; }
 .voice-compact .refined-confirm { min-height:36px; margin-top:9px; font-size:12px; }
 .voice-compact .refined-notice { font-size:10px; line-height:1.6; }
 .voice-compact .refined-plan > .refined-notice { margin-top:8px; }

@@ -19,6 +19,7 @@ export interface EnuOrigin {
 export interface VirtualAlgorithmFrameAdapterOptions {
   coordinateFrame?: AlgorithmCoordinateFrame
   fleetOrigin?: EnuOrigin
+  targetCodeAliases?: Readonly<Record<string, string>>
 }
 
 export interface VirtualPoseInput {
@@ -181,6 +182,7 @@ function poseFromTarget(
   frame: AlgorithmRuntimeFrame,
   previous: VirtualPoseStateMap,
   origin: EnuOrigin,
+  aliases: Readonly<Record<string, string>> = {},
 ): VirtualPoseInput {
   // Runtime target identity must match the codes used when Unity initialized
   // the scene. Escort missions create PROTECTED-* and THREAT-* objects, while
@@ -189,9 +191,10 @@ function poseFromTarget(
   // protected vessel outside while a threat appeared at the formation centre.
   const canonical = target.code.trim().toUpperCase()
   const supportedCode = /^(TARGET|PROTECTED|THREAT)-\d+$/.test(canonical)
-  const deviceCode = supportedCode
+  const canonicalCode = supportedCode
     ? `${canonical.split('-')[0]}-${String(Number(canonical.split('-')[1])).padStart(3, '0')}`
     : `TARGET-${String(targetIndex + 1).padStart(3, '0')}`
+  const deviceCode = aliases[canonicalCode] ?? canonicalCode
   const eastM = finiteOr(target.x, 0) + origin.eastM
   const northM = finiteOr(target.y, 0) + origin.northM
   const upM = finiteOr(target.z, 0) + origin.upM
@@ -257,7 +260,7 @@ export function adaptVirtualAlgorithmFrame(
     agent => poseFromAgent(agent, frame, previous, fleetOrigin),
   )
   const targets = frame.targets.map(
-    (target, index) => poseFromTarget(target, index, frame, previous, fleetOrigin),
+    (target, index) => poseFromTarget(target, index, frame, previous, fleetOrigin, options.targetCodeAliases),
   )
 
   for (const pose of [...vehicles, ...targets]) rememberPose(nextState, pose, frame.timestamp)

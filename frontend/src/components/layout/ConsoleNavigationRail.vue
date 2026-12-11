@@ -91,12 +91,12 @@ async function logout() {
 <style scoped>
 .console-navigation-rail {
   display: flex;
-  flex: 0 0 48px;
+  flex: 0 0 46px;
   flex-direction: column;
   align-items: center;
   align-self: stretch;
   box-sizing: border-box;
-  width: 48px;
+  width: 46px;
   min-width: 0;
   height: 100%;
   min-height: 0;

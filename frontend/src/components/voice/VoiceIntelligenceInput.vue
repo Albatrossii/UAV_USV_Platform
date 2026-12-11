@@ -801,7 +801,7 @@ onBeforeUnmount(() => navigator.mediaDevices?.removeEventListener?.('devicechang
       </section>
       <details class="microphone-settings" :open="microphoneSettingsOpen"
         @toggle="microphoneSettingsOpen = ($event.target as HTMLDetailsElement).open">
-        <summary>麦克风设置与测试</summary>
+        <summary>{{ compact ? '麦克风设备与回放测试' : '麦克风设置与测试' }}</summary>
         <label>输入设备
           <select v-model="selectedMicrophone" aria-label="录音输入设备"
             :disabled="busy || stage === 'RECORDING' || !!pending">
@@ -826,7 +826,7 @@ onBeforeUnmount(() => navigator.mediaDevices?.removeEventListener?.('devicechang
       </details>
       <section class="refined-composer">
         <label class="refined-section-label">
-          <span>识别文字<small v-if="!compact">{{ directExecuteInput ? '可编辑' : simulationSpeechEnabled ? '仿真语音自动执行 · 编辑后需确认' : automaticSpeech ? '常规语音自动执行 · 高风险与编辑后需确认' : '可编辑后再执行' }}</small></span>
+          <span>{{ compact ? '文本指令' : '识别文字' }}<small v-if="!compact">{{ directExecuteInput ? '可编辑' : simulationSpeechEnabled ? '仿真语音自动执行 · 编辑后需确认' : automaticSpeech ? '常规语音自动执行 · 高风险与编辑后需确认' : '可编辑后再执行' }}</small></span>
           <div class="refined-transcript-box">
             <textarea v-model="draft" rows="3" :placeholder="algorithmPresetsEnabled ? '如：开始围捕 / 一号无人机追击二号敌船' : compact ? '如：一号无人机悬停' : '试着说：开始任务，然后让一号无人机悬停。'"
               aria-label="识别文字" :disabled="busy || !!pending || blocked || stage === 'RECORDING'" />
@@ -834,7 +834,7 @@ onBeforeUnmount(() => navigator.mediaDevices?.removeEventListener?.('devicechang
           </div>
         </label>
         <p v-if="textLength > 200" class="refined-error" role="alert">识别文字共 {{ textLength }} 字，请编辑至 200 字以内；文字未截断。</p>
-        <div v-if="!compact" class="refined-examples" aria-label="示例指令">
+        <div class="refined-examples" :aria-label="compact ? '常用快捷口令' : '示例指令'">
           <button v-for="example in examples" :key="example.text" type="button"
             :disabled="busy || !!pending || blocked || stage === 'RECORDING'" @click="chooseExample(example.text)">{{ example.label }}</button>
         </div>
@@ -974,11 +974,11 @@ textarea:focus { outline:1px solid #58bfb3; border-color:#58bfb3; }.controls but
 .is-compact .refined-section-label { font-size:11px; }
 .is-compact .refined-section-label > span { flex-wrap:wrap; gap:3px 7px; margin-bottom:6px; }
 .is-compact .refined-section-label small { font-size:9px; }
-.is-compact .refined-transcript-box { border-radius:7px; }
-.is-compact .refined-transcript-box textarea { height:82px; min-height:76px; padding:9px 10px 4px; border-radius:7px; font-size:12px; line-height:1.6; }
+.is-compact .refined-transcript-box { border-color:#1e444d; border-radius:7px; background:#081c22; }
+.is-compact .refined-transcript-box textarea { height:65px; min-height:62px; padding:7px 8px 4px; border-radius:7px; font-size:12px; line-height:1.5; }
 .is-compact .refined-text-footer { gap:4px; padding:3px 9px 7px; font-size:9px; }
 .is-compact .refined-examples { gap:5px; margin-top:7px; }
-.is-compact .refined-examples button { min-width:0; max-width:100%; padding:4px 6px; font-size:9px; overflow-wrap:anywhere; }
+.is-compact .refined-examples button { min-width:0; max-width:100%; padding:4px 7px; border-color:#1e444d; border-radius:999px; color:#b4d5d4; background:#102930; font-size:10px; overflow-wrap:anywhere; }
 .is-compact .refined-status,.is-compact .refined-error { font-size:10px; line-height:1.6; }
 .is-compact .refined-recovery { gap:5px; }
 .is-compact .refined-recovery button { min-width:0; max-width:100%; text-align:left; overflow-wrap:anywhere; }

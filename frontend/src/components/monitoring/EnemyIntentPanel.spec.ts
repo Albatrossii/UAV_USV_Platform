@@ -9,6 +9,8 @@ describe('EnemyIntentPanel', () => {
     } })
     expect(wrapper.find('.enemy-intent-dataset').exists()).toBe(false)
     expect(wrapper.find('.enemy-intent-history').exists()).toBe(false)
+    expect(wrapper.get('[role="switch"]').attributes('aria-label')).toBe('敌艇意图识别')
+    expect(wrapper.find('[aria-label="预设轨迹选择"]').exists()).toBe(false)
     expect(wrapper.find('[role="status"]').exists()).toBe(false)
   })
 
@@ -16,11 +18,32 @@ describe('EnemyIntentPanel', () => {
     const wrapper = mount(EnemyIntentPanel, { props: {
       modelValue: { enabled: true, mode: 'manual', scenario: 'random' },
     } })
+    expect(wrapper.text()).toContain('处置策略')
     await wrapper.get('[aria-label="意图识别处置方式"]').setValue('automatic')
     expect(wrapper.emitted('update:modelValue')?.[0]?.[0]).toEqual({
       enabled: true, mode: 'automatic', scenario: 'random',
     })
     expect(wrapper.find('[role="status"]').exists()).toBe(false)
+  })
+
+  it('keeps trajectory-source previews local and emits only supported preset values', async () => {
+    const wrapper = mount(EnemyIntentPanel, { props: {
+      modelValue: { enabled: true, mode: 'manual', scenario: 'surveillance' },
+    } })
+    const select = '[aria-label="预设轨迹选择"]'
+    expect(wrapper.get(select).findAll('option').map(option => [option.element.value, option.text()])).toEqual([
+      ['random', '随机轮换'], ['assembly', '集结态势'], ['evasion', '规避态势'],
+      ['strike', '打击态势'], ['surveillance', '监视态势'], ['tracking', '跟踪态势'],
+    ])
+    expect(wrapper.text()).toContain('外部轨迹导入（CSV / JSON）')
+    await wrapper.get('input[value="sensor"]').setValue()
+    expect(wrapper.text()).toContain('雷达、光电与 AIS')
+    expect(wrapper.find(select).exists()).toBe(false)
+    expect(wrapper.emitted('update:modelValue')).toBeUndefined()
+    await wrapper.get('input[value="preset"]').setValue()
+    expect((wrapper.get(select).element as HTMLSelectElement).value).toBe('surveillance')
+    await wrapper.get(select).setValue('tracking')
+    expect(wrapper.emitted('update:modelValue')).toEqual([[{ enabled: true, mode: 'manual', scenario: 'tracking' }]])
   })
 
   it('shows observation progress before a prediction and locks configuration during a run', () => {
@@ -46,7 +69,7 @@ describe('EnemyIntentPanel', () => {
     expect(text).toContain('打击 49.0%')
     expect(text).toContain('等待进入感知范围后执行')
     expect(text).toContain('非实机在线识别')
-    expect(wrapper.get('[aria-current="step"]').text()).toContain('等待感知')
+    expect(wrapper.get('[aria-current="step"]').text()).toContain('策略响应')
   })
 
   it('marks recognition complete while a manual response awaits an operator', () => {
@@ -59,6 +82,6 @@ describe('EnemyIntentPanel', () => {
     } })
     expect(wrapper.get('[role="status"]').text()).toContain('等待人工指令')
     expect(wrapper.findAll('.completed')[2]?.text()).toBe('✓模型判别')
-    expect(wrapper.get('[aria-current="step"]').text()).toContain('等待指令')
+    expect(wrapper.get('[aria-current="step"]').text()).toContain('策略响应')
   })
 })

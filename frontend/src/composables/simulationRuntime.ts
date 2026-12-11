@@ -2,7 +2,7 @@ import { ref, shallowRef } from 'vue'
 import type SimulationUnityWebglPanel from '@/components/unity/SimulationUnityWebglPanel.vue'
 import type { UnityWindowMessage } from '@/utils/unityWebglProtocol'
 import type { AlgorithmRuntimeFrame } from '@/types/mission'
-import { emptyEnemyTracks } from '@/utils/enemyIntentPresentation'
+import { emptyEnemyTracks, type UnityTargetView } from '@/utils/enemyIntentPresentation'
 
 export type SimulationTacticalNotice = {
   eventId: string
@@ -115,6 +115,8 @@ export function resetTacticalNotices() {
 export const simulationRuntime = {
   frame: shallowRef<AlgorithmRuntimeFrame | null>(null),
   enemyTracks: shallowRef(emptyEnemyTracks()),
+  enemyTargetView: shallowRef<UnityTargetView | null>(null),
+  renderedEnemyTracks: shallowRef(emptyEnemyTracks()),
   missionState: ref('STOPPED'),
   requested: ref(false),
   recovering: ref(false),

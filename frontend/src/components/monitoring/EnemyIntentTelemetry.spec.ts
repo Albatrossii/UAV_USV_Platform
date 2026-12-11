@@ -142,6 +142,38 @@ describe('enemy intent presentation', () => {
     expect(wrapper.text()).not.toContain('Unity 已接收')
     wrapper.unmount()
   })
+
+  it('keeps a docked chart north-up when the Unity camera changes', async () => {
+    const payload = {
+      runId: 1, sequence: 3, sample: 18, aspect: 2,
+      projection: [0, 0, .01, 0, -.01, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1],
+      targets: [
+        { code: 'THREAT-001', x: -20, y: -30, z: 0, heading: 0 },
+        { code: 'THREAT-002', x: 20, y: 30, z: 0, heading: 0 },
+        { code: 'PROTECTED-001', x: 0, y: 0, z: 0, heading: 0 },
+      ],
+    }
+    const wrapper = mount(EnemyIntentTelemetry, {
+      props: { frame: frame(4), missionState: 'RUNNING', docked: true, targetView: readUnityTargetView(payload) },
+    })
+    const boat = wrapper.get('[data-target-code="THREAT-001"]')
+    const initial = boat.attributes('transform')
+    expect(wrapper.get('section').classes()).toContain('docked')
+    expect(wrapper.get('svg').attributes('aria-label')).toBe('正北朝上的敌艇轨迹平面图')
+    expect(wrapper.get('header').attributes('tabindex')).toBeUndefined()
+    expect(wrapper.find('.intent-observation').exists()).toBe(false)
+    expect(wrapper.text()).toContain('Unity 已接收 · #3')
+
+    const projection = [...payload.projection]
+    projection[2] = -.01
+    await wrapper.setProps({ targetView: readUnityTargetView({ ...payload, sample: 19, projection }) })
+    expect(boat.attributes('transform')).toBe(initial)
+    const targets = [{ ...payload.targets[0]!, x: -30 }, ...payload.targets.slice(1)]
+    await wrapper.setProps({ targetView: readUnityTargetView({ ...payload, sequence: 4, sample: 20, projection, targets }) })
+    expect(boat.attributes('transform')).not.toBe(initial)
+    expect(wrapper.get('[data-track="THREAT-001"]').attributes('points')?.split(' ')).toHaveLength(2)
+    wrapper.unmount()
+  })
   it('retains rendered trails across camera-report gaps and panel remounts', async () => {
     const view = (sample: number, runId = 1) => readUnityTargetView({
       runId, sequence: 4, sample, aspect: 2,
