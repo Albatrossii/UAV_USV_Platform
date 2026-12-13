@@ -144,17 +144,25 @@ const consoleCollapsed = ref(false)
   overflow: hidden;
 }
 
+.simulation-active .shared-workspace-main {
+  grid-template-rows: auto minmax(0, 1fr) calc(var(--workspace-footer-height) + var(--workspace-panel-gap));
+}
+
 .shared-toolbar-content-target { width: 100%; height: 100%; min-width: 0; min-height: 0; }
 .shared-viewport-content-target,
 .shared-bottom-content-target { width: 100%; height: 100%; min-width: 0; min-height: 0; }
 
 :deep(.workspace-toolbar-shell) { z-index: 2; grid-row: 1; }
+.simulation-active :deep(.workspace-toolbar-shell),
+.simulation-active .shared-toolbar-content-target { height: auto; }
 :deep(.workspace-viewport-shell) { z-index: 2; grid-row: 2; }
 :deep(.workspace-bottom-panel-shell) { z-index: 2; grid-row: 3; }
 
 .shared-workspace-content-stack {
   position: absolute;
-  inset: var(--workspace-stage-toolbar-height) 0 0;
+  grid-row: 2 / -1;
+  grid-column: 1;
+  inset: 0;
   z-index: 0;
   width: 100%;
   height: auto;
@@ -203,12 +211,17 @@ const consoleCollapsed = ref(false)
   }
   .shared-console-drawer { height: 520px; }
   .shared-console-drawer.collapsed { height: 48px; }
-  .shared-workspace-main {
+  .shared-workspace-main,
+  .simulation-active .shared-workspace-main {
     height: max(720px, calc(100dvh - 24px));
     grid-template-rows: auto minmax(320px, 1fr) auto;
   }
+  .simulation-active .shared-workspace-main {
+    height: auto;
+    min-height: max(720px, calc(100dvh - 24px));
+  }
   :deep(.workspace-bottom-panel-shell) { height: auto; min-height: 206px; margin-top: var(--workspace-panel-gap); }
-  .shared-workspace-content-stack { inset: 0; }
+  .shared-workspace-content-stack { grid-row: 1 / -1; }
   .unified-workspace-pane { height: 100%; }
 }
 </style>

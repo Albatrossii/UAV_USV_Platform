@@ -2226,7 +2226,7 @@ watch((): WorkspaceHeaderState => ({
             </div>
           </div>
           <div class="vf-view-toolbar">
-            <div class="vf-command-actions">
+            <div class="vf-command-actions" role="group" aria-label="播放控制">
               <label class="vf-playback-control" title="即时调整演示播放速度">
                 <span>演示速度</span>
                 <select :value="simulationPlaybackRate" aria-label="仿真演示速度"
@@ -2242,16 +2242,19 @@ watch((): WorkspaceHeaderState => ({
               <button class="vf-button" type="button" title="暂停任务" :disabled="state.mission !== 'RUNNING'" @click="pauseMission"><Pause :size="15" /><span>暂停</span></button>
               <button class="vf-button danger" type="button" title="停止任务" :disabled="state.mission === 'STOPPED'" @click="stopMission"><CircleStop :size="15" /><span>停止</span></button>
             </div>
-            <div class="vf-camera-actions">
+            <div class="vf-camera-actions" role="group" aria-label="视角控制">
               <select aria-label="跟随目标" :value="cameraTargetDevice" :disabled="!cameraControlsReady || !cameraDeviceCodes.length" @change="chooseCameraDevice">
                 <option v-if="!cameraDeviceCodes.length" value="">暂无设备</option>
                 <option v-for="deviceCode in cameraDeviceCodes" :key="deviceCode" :value="deviceCode">{{ deviceCode }}</option>
               </select>
               <button type="button" aria-label="跟随设备" :title="cameraTargetDevice ? `持续跟随 ${cameraTargetDevice}` : '等待场景中的无人机或无人艇就绪'" :class="{ active: cameraMode === 'device-follow' }" :aria-pressed="cameraMode === 'device-follow'" :disabled="!cameraTargetDevice || !cameraControlsReady" @click="followSelectedDevice"><Eye :size="15" /><span>跟随设备</span></button>
               <button type="button" aria-label="全局视角" title="全局观察无人机与无人艇" :class="{ active: cameraMode === 'overview' }" :aria-pressed="cameraMode === 'overview'" :disabled="!cameraControlsReady" @click="setOverviewCamera"><Globe2 :size="15" /><span>全局视角</span></button>
-              <small class="vf-camera-status" :class="{ error: cameraFeedback }" role="status" aria-live="polite">{{ cameraStatus }}</small>
             </div>
           </div>
+          <small class="vf-camera-status" :class="{
+            error: cameraFeedback,
+            redundant: cameraControlsReady && cameraDeviceCodes.length && !cameraFeedback && !commandFocusActive,
+          }" role="status" aria-live="polite">{{ cameraStatus }}</small>
           <div v-if="sceneSetupStatus" class="vf-scene-status" :class="{ error: sceneSetupError }" role="status">
             <span>{{ sceneSetupStatus }}</span>
             <button v-if="sceneSetupError && unityReady && !recoveringScene" type="button"
@@ -2317,21 +2320,22 @@ watch((): WorkspaceHeaderState => ({
 .vf-forward-scout-body label { display: flex; align-items: center; gap: 8px; font-size: 12px; }
 .vf-forward-scout-body input { accent-color: #6cddc2; }
 .vf-forward-scout-body p { margin: 0; color: #a6c1c1; font-size: 11px; line-height: 1.6; }
-.vf-scene-status { display: flex; align-items: center; gap: 8px; padding: 4px 10px; color: #a6dfd2; font-size: 11px; }
+.vf-scene-status { box-sizing: border-box; display: flex; flex-basis: 100%; flex-wrap: wrap; align-items: center; gap: 8px; padding: 4px 12px; color: #a6dfd2; font-size: 11px; }
 .vf-scene-status.error { color: #ffd1a1; }
 .vf-playback-control { display: flex; align-items: center; gap: 5px; color: #b2d7d2; font-size: 11px; white-space: nowrap; }
-.vf-playback-control select { padding: 5px; color: #8bf2d7; background: #0c2b31; border: 1px solid #37636a; border-radius: 5px; }
+.vf-playback-control select { min-height: 34px; padding: 5px; color: #8bf2d7; background: #0c2b31; border: 1px solid #37636a; border-radius: 5px; }
 .vf-flight-preparation { display: flex; flex-wrap: wrap; gap: 6px 16px; padding: 8px 12px; border-bottom: 1px solid #24454b; font-size: 12px; }
 .vf-flight-preparation p { width: 100%; margin: 0; color: #a5c9cc; }
 .vf-flight-preparation > div { display: flex; align-items: center; gap: 6px; }
 .workspace-embedded-root { width: 100%; height: 100%; min-width: 0; min-height: 0; }
 .workspace-console-content { display: flex; min-width: 0; flex-direction: column; gap: 10px; }
 .simulation-toolbar-content {
+  box-sizing: border-box;
+  display: flex;
   width: 100%;
-  height: 100%;
-  min-height: 0;
-  background: transparent !important;
-  border: 0 !important;
+  min-width: 0;
+  flex-wrap: wrap;
+  align-items: center;
 }
 .workspace-shared-content-root .vf-workbench.vf-unified-workbench { display: block; height: 100%; }
 .workspace-shared-content-root .vf-config-drawer,
@@ -2443,10 +2447,10 @@ watch((): WorkspaceHeaderState => ({
 .vf-error { margin-top: 10px; color: #ff8179; font-size: 11px; }
 .vf-action-message { margin: 10px 0 0; color: #9fe8df; font-size: 11px; line-height: 1.5; }
 .vf-stage-panel { position: relative; display: flex; height: 100%; min-height: 0; padding: 0; overflow: hidden; flex-direction: column; }
-.vf-stage-head { padding: 14px 15px; border-bottom: 1px solid rgba(108, 228, 213, .15); }
+.vf-stage-head { box-sizing: border-box; flex: 1 0 auto; max-width: 100%; min-height: 52px; padding: 8px 12px; flex-wrap: wrap; }
 .vf-stage-head > div:first-child { display: grid; gap: 3px; }
 .vf-stage-head strong { color: #ffcf72; font-size: 12px; }
-.vf-stage-actions { display: flex; align-items: center; gap: 10px; }
+.vf-stage-actions { display: flex; min-width: 0; align-items: center; flex-wrap: wrap; gap: 8px; }
 .vf-expand { display: inline-flex; align-items: center; justify-content: center; flex-shrink: 0; gap: 6px; min-height: 30px; padding: 0 9px; color: #dff8f4; background: #092027; border: 1px solid rgba(108,228,213,.3); border-radius: 4px; cursor: pointer; }
 .vf-stage-panel.expanded { position: fixed; inset: 10px; z-index: 2100; display: flex; flex-direction: column; background: #031015; box-shadow: 0 0 0 100vmax rgba(0,0,0,.82); }
 .vf-exit-expanded { position: fixed; top: 20px; right: 20px; z-index: 2205; display: flex; align-items: center; gap: 7px; min-height: 40px; padding: 8px 14px; border: 1px solid #70d4c4; border-radius: 6px; background: #103c40; color: #e2fff7; font: inherit; font-size: 14px; cursor: pointer; box-shadow: 0 3px 14px #0008; }
@@ -2466,17 +2470,17 @@ watch((): WorkspaceHeaderState => ({
 .vf-live-strip { display: flex; min-height: 34px; padding: 0 13px; align-items: center; flex-wrap: wrap; gap: 8px 18px; color: #7ea7a5; background: #06191f; border-top: 1px solid rgba(108,228,213,.16); border-bottom: 1px solid rgba(108,228,213,.1); font-size: 10px; }
 .vf-live-strip span { display: inline-flex; align-items: center; gap: 5px; }
 .vf-live-strip strong { color: #eafffb; font-size: 11px; }
-.vf-command-actions { grid-area: commands; }
-.vf-camera-actions { grid-area: cameras; justify-self: end; flex-wrap: wrap; justify-content: flex-end; }
-.vf-command-actions, .vf-camera-actions { display: flex; align-items: center; gap: 7px; }
-.vf-command-actions .vf-button { margin: 0; }
-.vf-camera-actions button { display: inline-flex; min-height: 32px; padding: 0 9px; align-items: center; justify-content: center; flex-shrink: 0; gap: 5px; color: #b8d8d4; cursor: pointer; background: #081e24; border: 1px solid rgba(108,228,213,.22); border-radius: 4px; font-size: 10px; }
+.vf-view-toolbar { box-sizing: border-box; display: flex; flex: 1 1 max-content; flex-wrap: wrap; min-width: 0; max-width: 100%; justify-content: space-between; align-items: center; gap: 6px 14px; padding: 6px 12px; }
+.vf-command-actions, .vf-camera-actions { display: flex; min-width: 0; flex-wrap: wrap; align-items: center; gap: 6px; }
+.vf-view-toolbar .vf-button { min-height: 34px; padding: 0 9px; font-size: 12px; }
+.vf-camera-actions button { display: inline-flex; min-height: 34px; padding: 0 9px; align-items: center; justify-content: center; flex-shrink: 0; gap: 5px; color: #b8d8d4; cursor: pointer; background: #081e24; border: 1px solid rgba(108,228,213,.22); border-radius: 4px; font-size: 12px; }
 .vf-camera-actions button.active, .vf-camera-actions button:hover:not(:disabled) { color: #6ce4d5; border-color: rgba(108,228,213,.5); }
 .vf-camera-actions button:disabled { cursor: not-allowed; opacity: .38; }
-.vf-camera-actions select { min-width: 92px; min-height: 32px; padding: 0 5px; color: #b8d8d4; background: #081e24; border: 1px solid rgba(108,228,213,.22); border-radius: 4px; font-size: 10px; }
+.vf-camera-actions select { min-width: 92px; min-height: 34px; padding: 0 5px; color: #b8d8d4; background: #081e24; border: 1px solid rgba(108,228,213,.22); border-radius: 4px; font-size: 12px; }
 .vf-camera-actions select:disabled { opacity: .38; }
-.vf-camera-status { flex-basis: 100%; color: #8fb4b2; font-size: 10px; text-align: right; overflow-wrap: anywhere; }
+.vf-camera-status { box-sizing: border-box; flex-basis: 100%; padding: 0 12px 6px; color: #8fb4b2; font-size: 11px; text-align: right; overflow-wrap: anywhere; }
 .vf-camera-status.error { color: #ff8179; }
+.vf-camera-status.redundant { position: absolute; width: 1px; height: 1px; padding: 0; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
 .vf-inspector-panel { padding: 0; border-radius: 16px; border-color: #243c42; background: #0d1e23; scrollbar-width: thin; scrollbar-color: #365451 transparent; }
 .vf-voice-collapse { position: absolute; top: 18px; right: 12px; z-index: 3; }
 .vf-voice-collapse:focus-visible { outline: 2px solid #73e2cd; outline-offset: 3px; }
@@ -2488,13 +2492,6 @@ watch((): WorkspaceHeaderState => ({
   .vf-app-title span { display: none; }
   .vf-app-header { min-height: 52px; }
   .vf-workspace-switch a, .vf-workspace-switch span { min-width: 90px; padding: 7px 12px; }
-  .vf-command-actions, .vf-camera-actions { gap: 5px; }
-  .vf-command-actions .vf-button { width: 32px; padding: 0; }
-  .vf-command-actions .vf-button span { display: none; }
-  .vf-camera-actions button { width: 32px; padding: 0; justify-content: center; }
-  .vf-camera-actions button span { display: none; }
-  .vf-stage-actions > strong, .vf-expand span { display: none; }
-  .vf-expand { width: 32px; padding: 0; justify-content: center; }
   .vf-unity-stage, .vf-unity-stage :deep(.unity-webgl-panel) { min-height: clamp(300px, calc(100vh - 330px), 650px); }
 }
 @media (max-width: 1500px) and (min-width: 1201px) {
@@ -2507,8 +2504,6 @@ watch((): WorkspaceHeaderState => ({
   .vf-workbench, .vf-workbench.left-collapsed, .vf-workbench.right-collapsed, .vf-workbench.left-collapsed.right-collapsed { overflow: visible; grid-template-columns: minmax(210px, 240px) minmax(440px, 1fr); grid-template-rows: auto; }
   .vf-inspector-drawer { grid-column: 1 / -1; min-height: 320px; }
   .vf-inspector-panel { max-height: 420px; }
-  .vf-camera-actions button { width: auto; padding: 0 9px; }
-  .vf-camera-actions button span { display: inline; }
 }
 @media (max-width: 800px) {
   .vf-app-header { grid-template-columns: 1fr; gap: 8px; padding: 10px 12px; }
@@ -2519,11 +2514,6 @@ watch((): WorkspaceHeaderState => ({
   .vf-drawer-reopen span { writing-mode: horizontal-tb; }
   .vf-unity-stage, .vf-unity-stage :deep(.unity-webgl-panel) { min-height: 380px; }
   .vf-two-col { grid-template-columns: 1fr; }
-  .vf-stage-actions strong { display: none; }
-  .vf-command-actions, .vf-camera-actions { justify-content: center; }
-  .vf-command-actions .vf-button { width: auto; padding: 0 10px; }
-  .vf-command-actions .vf-button span { display: inline; }
-  .vf-camera-actions { grid-column: auto; justify-self: center; }
 }
 @media (max-height: 850px) and (min-width: 1201px) {
   .virtual-fleet-page { height: calc(100dvh - 70px); min-height: 0; gap: 8px; }
@@ -2562,7 +2552,6 @@ watch((): WorkspaceHeaderState => ({
   .vf-unity-stage, .vf-unity-stage :deep(.unity-webgl-panel) { min-height: 340px; }
   .vf-inspector-drawer.collapsed .vf-drawer-reopen { min-height: 42px; flex-direction: row; justify-content: center; }
   .vf-inspector-drawer.collapsed .vf-drawer-reopen span { writing-mode: horizontal-tb; }
-  .vf-stage-actions { flex-wrap: wrap; }
 }
 @container workspace (max-width: 700px) {
   .vf-app-header { grid-template-columns: minmax(0, 1fr); }
@@ -2573,8 +2562,6 @@ watch((): WorkspaceHeaderState => ({
   .vf-config-drawer.collapsed .vf-drawer-reopen { position: relative; height: 42px; }
   .vf-drawer-reopen { min-height: 42px; flex-direction: row; justify-content: center; }
   .vf-drawer-reopen span { writing-mode: horizontal-tb; }
-  .vf-camera-actions, .vf-command-actions { justify-self: stretch; flex-wrap: wrap; justify-content: center; }
-  .vf-stage-head { flex-wrap: wrap; gap: 8px; }
 }
 /* Keep scene tools compact while giving the voice workflow its own readable space. */
 .virtual-fleet-page { gap: 7px; }
@@ -2606,8 +2593,6 @@ watch((): WorkspaceHeaderState => ({
   .vf-inspector-drawer.collapsed .vf-drawer-reopen { position: absolute; height: 100%; flex-direction: column; }
   .vf-inspector-drawer.collapsed .vf-drawer-reopen span { writing-mode: vertical-rl; }
   .vf-unity-stage, .vf-unity-stage :deep(.unity-webgl-panel) { min-height: 0; }
-  .vf-camera-actions button { width: 28px; padding: 0; }
-  .vf-camera-actions button span { display: none; }
 }
 @container workspace (min-width: 1100px) {
   .vf-app-header { grid-template-columns: minmax(0, 1fr) auto minmax(0, 1fr); }
@@ -2649,10 +2634,6 @@ watch((): WorkspaceHeaderState => ({
 .vf-unified-workbench .vf-stage-panel { min-width: 0; }
 .vf-unified-workbench .vf-unity-stage,
 .vf-unified-workbench .vf-unity-stage :deep(.unity-webgl-panel) { min-height: 0; }
-.vf-unified-workbench .vf-command-actions .vf-button { width: auto; padding: 0 10px; font-size: 12px; }
-.vf-unified-workbench .vf-command-actions .vf-button span { display: inline; }
-.vf-unified-workbench .vf-camera-actions button { width: 32px; height: 32px; padding: 0; }
-.vf-unified-workbench .vf-camera-actions button span { display: none; }
 
 @container workspace (max-width: 760px) {
   .virtual-fleet-page { height: auto; min-height: calc(100dvh - 36px); overflow: visible; }
@@ -2682,9 +2663,6 @@ watch((): WorkspaceHeaderState => ({
   }
   .vf-unified-workbench .vf-stage-panel { height: 660px; min-height: 480px; }
   .vf-unified-workbench .vf-stage-panel.expanded { height: auto; min-height: 0; }
-  .vf-unified-workbench .vf-command-actions,
-  .vf-unified-workbench .vf-camera-actions { justify-content: center; justify-self: stretch; flex-wrap: wrap; }
-  .vf-unified-workbench .vf-camera-status { text-align: center; }
 }
 @media (prefers-reduced-motion: reduce) {
   .vf-workbench.vf-unified-workbench, .vf-unified-workbench .vf-config-panel { transition: none; }
@@ -2716,23 +2694,8 @@ watch((): WorkspaceHeaderState => ({
 .vf-balanced-page .vf-workspace-switch a, .vf-balanced-page .vf-workspace-switch span { min-width: 78px; padding: 5px 10px; font-size: 10px; }
 .vf-balanced-page .vf-instance-status { flex-shrink: 0; font-size: 10px; }
 .vf-balanced-page .vf-stage-panel { height: auto; min-height: 0; flex: 1 1 0; display: flex; flex-direction: column; }
-.vf-stage-top { display: flex; flex: 0 0 auto; align-items: center; justify-content: space-between; flex-wrap: wrap; background: linear-gradient(100deg, #112b32, #091e27); border-bottom: 1px solid #24434b; }
-.vf-balanced-page .vf-stage-head { flex: 0 0 auto; min-height: 52px; padding: 9px 12px; flex-wrap: nowrap; gap: 8px; background: linear-gradient(100deg, #112b32, #091e27); }
-.vf-balanced-page .vf-stage-top .vf-stage-head { flex: 1; border-bottom: 0; background: transparent; }
-.vf-balanced-page .vf-stage-top .vf-view-toolbar { border: 0; background: transparent; }
-.vf-balanced-page .vf-mission-heading { min-width: 0; }
-.vf-balanced-page .vf-stage-head h3 { font-size: 17px; }
-.vf-balanced-page .vf-mission-heading > span { font-size: 10px; }
-.vf-balanced-page .vf-stage-actions { min-width: 0; gap: 10px; }
-.vf-balanced-page .vf-stage-actions > .vf-algorithm-name { display: block; color: #9cc4c7; font-size: 11px; font-weight: 500; }
-.vf-view-toolbar { flex: 0 0 auto; display: flex; align-items: center; justify-content: space-between; gap: 6px 12px; padding: 6px 12px; border-bottom: 1px solid #24434b; background: #0a2027; }
-.vf-balanced-page .vf-command-actions { flex-shrink: 0; }
-.vf-balanced-page .vf-view-toolbar .vf-button { min-height: 29px; padding: 0 9px; font-size: 11px; }
-.vf-balanced-page .vf-camera-actions { min-width: 0; display: flex; justify-content: flex-end; flex-wrap: wrap; gap: 6px; }
-.vf-balanced-page .vf-camera-actions button { width: auto; height: 29px; min-height: 29px; padding: 0 8px; }
-.vf-balanced-page .vf-camera-actions button span { display: inline; }
-.vf-balanced-page .vf-camera-actions select { min-height: 29px; }
-.vf-balanced-page .vf-camera-status { flex-basis: auto; font-size: 10px; }
+.vf-mission-heading { min-width: 0; }
+.vf-stage-head h3 { font-size: 16px; }
 .vf-balanced-page .vf-target-legend { position: static; flex: 0 0 auto; border: 0; border-radius: 0; padding: 0; background: transparent; }
 .vf-balanced-page .vf-target-legend i { box-shadow: none; }
 .vf-balanced-page .vf-unity-stage { height: auto; min-height: 180px; flex: 1 1 0; }
@@ -2756,19 +2719,12 @@ watch((): WorkspaceHeaderState => ({
   .vf-balanced-page .vf-workbench.vf-unified-workbench { --vf-left-width: 305px; }
   .vf-balanced-page .vf-instance-status { max-width: 145px; }
   .vf-balanced-page .vf-observed-device > small { display: none; }
-  .vf-balanced-page .vf-camera-status { flex-basis: 100%; }
-  .vf-balanced-page .vf-stage-top .vf-camera-status:not(.error) { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }
 }
 @container workspace (max-width: 1100px) {
   .virtual-fleet-page.vf-balanced-page { min-height: 700px; }
   .vf-balanced-page .vf-workbench.vf-unified-workbench { --vf-left-width: 286px; }
   .vf-balanced-page .vf-app-header { flex-wrap: wrap; gap: 5px; }
   .vf-balanced-page .vf-instance-status { max-width: none; width: 100%; font-size: 9px; }
-  .vf-balanced-page .vf-stage-head h3 { font-size: 15px; }
-  .vf-balanced-page .vf-view-toolbar { padding: 5px 8px; gap: 6px; }
-  .vf-balanced-page .vf-stage-top .vf-view-toolbar { width: 100%; }
-  .vf-balanced-page .vf-camera-actions button { width: 29px; padding: 0; }
-  .vf-balanced-page .vf-camera-actions button span { display: none; }
 }
 @container workspace (max-width: 760px) {
   .virtual-fleet-page.vf-balanced-page { height: auto; min-height: 0; overflow: visible; }
@@ -2782,12 +2738,6 @@ watch((): WorkspaceHeaderState => ({
   .vf-balanced-page .vf-workspace-switch a, .vf-balanced-page .vf-workspace-switch span { min-width: 61px; padding-inline: 6px; }
   .vf-balanced-page .vf-observed-device { gap: 5px; font-size: 9px; }
   .vf-balanced-page .vf-observed-device strong { font-size: 11px; }
-  .vf-balanced-page .vf-stage-head { padding: 8px; }
-  .vf-balanced-page .vf-stage-actions > .vf-algorithm-name { max-width: 110px; font-size: 10px; }
-  .vf-balanced-page .vf-view-toolbar { flex-wrap: wrap; }
-  .vf-balanced-page .vf-view-toolbar .vf-camera-actions { flex: 1; justify-content: flex-end; }
-  .vf-balanced-page .vf-view-toolbar .vf-command-actions { justify-content: flex-start; }
-  .vf-balanced-page .vf-view-toolbar .vf-button { padding-inline: 7px; }
   .vf-balanced-page .vf-live-strip { padding: 6px 8px; gap: 5px 10px; }
 }
 /* Only the external logo, system navigation and header move into the shared shell.
@@ -2829,13 +2779,6 @@ watch((): WorkspaceHeaderState => ({
 
 /* Embedded overview and simulation use the same external stage geometry. */
 .vf-embedded-page .vf-main-column { gap: var(--workspace-panel-gap, 8px); }
-.vf-embedded-page .vf-stage-top {
-  box-sizing: border-box;
-  flex: 0 0 var(--workspace-stage-toolbar-height, auto);
-  height: var(--workspace-stage-toolbar-height, auto);
-  min-height: 0;
-  overflow: hidden;
-}
 .vf-embedded-page [data-test="compact-node-view-bar"] {
   height: var(--workspace-footer-height, auto) !important;
   flex-basis: var(--workspace-footer-height, auto) !important;
