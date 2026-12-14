@@ -225,7 +225,8 @@ describe('VirtualFleetConfigView minimal simulation interface', () => {
     expect(preparation.element).toBe(wrapper.get('.simulation-console-content').element.firstElementChild)
     expect(preparation.findAll('.vf-flight-row button')).toHaveLength(9)
     expect(preparation.get('.vf-flight-row').text()).toContain('高度 3.0 m')
-    expect(preparation.get('button.primary').text()).toBe('编队护航 (H)')
+    expect(preparation.find('button.primary').exists()).toBe(false)
+    expect(wrapper.findAll('button[title="编队护航（H）"]')).toHaveLength(1)
     expect(wrapper.get('.vf-extended-modes .enemy-intent-panel').exists()).toBe(true)
   })
 
@@ -302,13 +303,31 @@ describe('VirtualFleetConfigView minimal simulation interface', () => {
     expect(chart.element.nextElementSibling).toBe(modes.get('.vf-forward-scout').element)
     expect(chart.find('[data-track="THREAT-001"]').exists()).toBe(true)
     expect(chart.classes()).toContain('live')
-    expect(wrapper.find('[data-simulation-viewport] .intent-telemetry').exists()).toBe(false)
+    expect(document.querySelector('.vf-expanded-track-layer .intent-telemetry')).toBeNull()
 
     setup.state.mission = 'PAUSED'
     await flushPromises()
     expect(chart.classes()).not.toContain('live')
     expect(chart.text()).toContain('演示已暂停')
     expect(chart.find('[data-track="THREAT-001"]').exists()).toBe(true)
+
+    await chart.get('header button').trigger('click')
+    expect(chart.find('svg').exists()).toBe(false)
+    await wrapper.get('[aria-label="放大画面"]').trigger('click')
+    const floating = document.querySelector('.vf-expanded-track-layer [aria-label="敌艇轨迹与意图态势"]')
+    expect(floating).toBe(chart.element)
+    expect(floating?.querySelector('svg')?.getAttribute('aria-label')).toBe('正北朝上的敌艇轨迹平面图')
+    expect(floating?.querySelector('[data-track="THREAT-001"]')).not.toBeNull()
+    expect(modes.find('.intent-telemetry').exists()).toBe(false)
+
+    document.querySelector<HTMLButtonElement>('.vf-exit-expanded')!.click()
+    await flushPromises()
+    expect(modes.get('[aria-label="敌艇轨迹小图"]').element).toBe(chart.element)
+    expect(chart.find('svg').exists()).toBe(false)
+    expect(document.querySelector('.vf-expanded-track-layer .intent-telemetry')).toBeNull()
+    await chart.get('header button').trigger('click')
+    expect(chart.find('[data-track="THREAT-001"]').exists()).toBe(true)
+
     await wrapper.setProps({ active: false })
     expect(wrapper.find('.intent-telemetry').exists()).toBe(false)
   })

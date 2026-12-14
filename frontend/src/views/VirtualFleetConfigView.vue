@@ -199,6 +199,7 @@ const algorithmPreparing = ref(false)
 const missionActionMessage = ref('')
 const sceneSetupError = ref('')
 const webglExpanded = ref(false)
+const expandedTrackLayer = ref<HTMLDivElement | null>(null)
 const expandButton = ref<HTMLButtonElement | null>(null)
 const leftPanelCollapsed = ref(false)
 const panelTransitioning = ref(false)
@@ -2113,9 +2114,6 @@ watch((): WorkspaceHeaderState => ({
                         @click="prepareFlightCommand(uav.number, action)">{{ label }}</button>
                     </div>
                     <p v-if="flightCommandMessage" role="status">{{ flightCommandMessage }}</p>
-                    <button class="vf-button primary" type="button" :disabled="missionActionDisabled || flightCommandBusy" @click="startMission">
-                      <Play :size="13" /> {{ algorithmPreparing ? '准备中' : forwardScoutActive ? '前方探索' : '编队护航 (H)' }}
-                    </button>
                   </div>
                 </section>
 
@@ -2174,15 +2172,21 @@ watch((): WorkspaceHeaderState => ({
                     <section v-if="isEscortAlgorithm" class="vf-extended-modes" aria-label="扩展任务模式">
                       <div class="vf-modes-heading"><h4>扩展任务模式（互斥可选）</h4><small>生成场景前配置</small></div>
                       <EnemyIntentPanel v-model="enemyIntentConfig" :metrics="missionMetrics" :locked="sceneLocked || scenarioLoading" />
-                      <EnemyIntentTelemetry
-                        v-if="props.active && !simulationRuntime.recovering.value"
-                        docked
-                        :frame="currentAlgorithmFrame"
-                        :mission-state="simulationRuntime.missionState.value"
-                        :track-history="simulationRuntime.enemyTracks.value"
-                        :target-view="simulationRuntime.enemyTargetView.value"
-                        :rendered-track-history="simulationRuntime.renderedEnemyTracks.value"
-                      />
+                      <Teleport
+                        v-if="expandedTrackLayer && props.active && !simulationRuntime.recovering.value"
+                        :to="expandedTrackLayer"
+                        :disabled="!webglExpanded"
+                      >
+                        <EnemyIntentTelemetry
+                          :docked="!webglExpanded"
+                          top-down
+                          :frame="currentAlgorithmFrame"
+                          :mission-state="simulationRuntime.missionState.value"
+                          :track-history="simulationRuntime.enemyTracks.value"
+                          :target-view="simulationRuntime.enemyTargetView.value"
+                          :rendered-track-history="simulationRuntime.renderedEnemyTracks.value"
+                        />
+                      </Teleport>
                       <section class="vf-forward-scout">
                         <label class="vf-scout-switch">
                           <span>单 UAV 前方探索 <small>发现后单 USV 追击</small></span>
@@ -2267,6 +2271,7 @@ watch((): WorkspaceHeaderState => ({
             <button v-if="frameFailures > 0" type="button" @click="nextFramePollAt = 0; pollAlgorithmFrame()">立即查询</button>
           </p>
         <Teleport to="body">
+          <div v-show="webglExpanded && props.active" ref="expandedTrackLayer" class="vf-expanded-track-layer"></div>
           <button v-if="webglExpanded && props.active" type="button" class="vf-exit-expanded"
             @click="exitExpandedView"><Minimize2 :size="17" />返回原页面</button>
         </Teleport>
@@ -2427,7 +2432,6 @@ watch((): WorkspaceHeaderState => ({
 .vf-flight-device { display: grid; gap: 2px; font: 11px/1.35 Consolas, monospace; }
 .vf-flight-device small, .vf-flight-body p { margin: 0; color: #a5c9cc; font: 10px/1.4 system-ui, sans-serif; }
 .vf-flight-row .vf-button { min-height: 28px; padding: 0 2px; font-size: 11px; }
-.vf-flight-body > .vf-button { margin-top: 3px; }
 .simulation-console-content .vf-button.primary {
   border-color: #54ddd2;
   color: #062328;
@@ -2631,6 +2635,13 @@ watch((): WorkspaceHeaderState => ({
 .vf-stage-actions { display: flex; align-items: center; gap: 10px; }
 .vf-expand { display: inline-flex; align-items: center; justify-content: center; flex-shrink: 0; gap: 6px; min-height: 30px; padding: 0 9px; color: #dff8f4; background: #092027; border: 1px solid rgba(108,228,213,.3); border-radius: 4px; cursor: pointer; }
 .vf-stage-panel.expanded { position: fixed; inset: 10px; z-index: 2100; display: flex; flex-direction: column; background: #031015; box-shadow: 0 0 0 100vmax rgba(0,0,0,.82); }
+.vf-expanded-track-layer {
+  position: fixed;
+  inset: 11px 11px 45px;
+  z-index: 2102;
+  pointer-events: none;
+}
+.vf-expanded-track-layer > :deep(.intent-telemetry) { pointer-events: auto; }
 .vf-exit-expanded { position: fixed; top: 20px; right: 20px; z-index: 2205; display: flex; align-items: center; gap: 7px; min-height: 40px; padding: 8px 14px; border: 1px solid #70d4c4; border-radius: 6px; background: #103c40; color: #e2fff7; font: inherit; font-size: 14px; cursor: pointer; box-shadow: 0 3px 14px #0008; }
 .vf-exit-expanded:hover { background: #1a5256; }
 .vf-exit-expanded:focus-visible { outline: 2px solid #a6fff2; outline-offset: 3px; }

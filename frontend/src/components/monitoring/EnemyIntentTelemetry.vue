@@ -12,11 +12,12 @@ const props = defineProps<{
   renderedTrackHistory?: EnemyTrackHistory
   targetView?: UnityTargetView | null
   docked?: boolean
+  topDown?: boolean
 }>()
 const history = shallowRef(emptyEnemyTracks())
 const renderedHistory = shallowRef(emptyEnemyTracks())
 const targetView = computed(() => props.targetView?.runId === props.frame?.runId ? props.targetView : null)
-const cameraView = computed(() => props.docked ? null : targetView.value)
+const cameraView = computed(() => props.docked || props.topDown ? null : targetView.value)
 watch(targetView, view => {
   if (!view) return
   const sequence = renderedHistory.value.runId === view.runId ? renderedHistory.value.sequence + 1 : 1
@@ -28,7 +29,18 @@ const displayedHistory = computed(() => {
   return shared?.runId === targetView.value.runId ? shared : renderedHistory.value
 })
 const showTracks = ref(true)
-const collapsed = ref(false)
+const dockedCollapsed = ref(false)
+const floatingCollapsed = ref(false)
+const collapsed = computed(() => props.docked ? dockedCollapsed.value : floatingCollapsed.value)
+
+function toggleCollapsed() {
+  const current = props.docked ? dockedCollapsed : floatingCollapsed
+  current.value = !current.value
+}
+
+watch(() => props.docked, docked => {
+  if (!docked) floatingCollapsed.value = false
+})
 const panel = ref<HTMLElement | null>(null)
 const position = ref<{ x: number; y: number } | null>(null)
 const panelStyle = computed(() => !props.docked && position.value
@@ -81,9 +93,9 @@ function moveWithKeyboard(event: KeyboardEvent) {
   movePanel(panel.value.offsetLeft + delta[0]! * step, panel.value.offsetTop + delta[1]! * step)
   event.preventDefault()
 }
-watch(panel, element => {
+watch([panel, () => props.docked], ([element, docked]) => {
   resizeObserver?.disconnect()
-  if (props.docked || !element || typeof ResizeObserver === 'undefined') return
+  if (docked || !element || typeof ResizeObserver === 'undefined') return
   resizeObserver = new ResizeObserver(() => {
     if (position.value) movePanel(position.value.x, position.value.y)
   })
@@ -195,7 +207,7 @@ const distance = (points: Array<{ x: number; y: number }>) => points.reduce((sum
       @pointerdown="startDrag" @pointermove="dragPanel" @pointerup="stopDrag" @pointercancel="stopDrag" @lostpointercapture="drag = null"
       @keydown="moveWithKeyboard"><div><span class="signal" /> <strong>{{ docked ? '敌艇轨迹小图' : '敌艇轨迹与意图' }}</strong></div>
       <button v-if="!docked && position" type="button" aria-label="复位轨迹窗口" @click="position = null">复位</button>
-      <button type="button" :aria-expanded="!collapsed" @click="collapsed = !collapsed">{{ collapsed ? '展开' : '收起' }}</button>
+      <button type="button" :aria-expanded="!collapsed" @click="toggleCollapsed">{{ collapsed ? '展开' : '收起' }}</button>
     </header>
     <template v-if="!collapsed">
       <div class="intent-status"><b>{{ status }}</b><span>{{ frame?.metrics.simulationPlaybackRate ?? 1 }}× 演示</span></div>
