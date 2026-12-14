@@ -253,6 +253,7 @@ const enemyIntentConfig = ref<EnemyIntentConfig>((restoredIntentLocked ? null : 
   mode: restoredEnemyIntent?.mode === 'automatic' ? 'automatic' : 'manual',
   scenario: String(restoredEnemyIntent?.scenario ?? 'random'),
 })
+const importingEnemyTrajectory = ref(false)
 if (forwardScoutEnabled.value) {
   enemyIntentConfig.value = { ...enemyIntentConfig.value, enabled: false }
   commandTargetCount.value = 1
@@ -266,15 +267,15 @@ const replaySessionHistory = ref<string[]>((() => {
 })())
 watch(() => currentAlgorithmFrame.value?.metrics.enemyIntent, value => {
   const sample = value as Record<string, unknown> | undefined
-  if (sample?.scenario !== 'random' || typeof sample.sessionId !== 'string') return
+  if (sample?.source === 'IMPORTED_REPLAY' || sample?.scenario !== 'random' || typeof sample.sessionId !== 'string') return
   const used = replaySessionHistory.value
   if (used[used.length - 1] === sample.sessionId) return
   replaySessionHistory.value = used.includes(sample.sessionId) ? [sample.sessionId] : [...used, sample.sessionId].slice(-5)
   try { localStorage.setItem(replayHistoryKey, JSON.stringify(replaySessionHistory.value)) } catch { /* best-effort */ }
 }, { immediate: true, flush: 'sync' })
-watch(enemyIntentConfig, config => {
+watch(enemyIntentConfig, ({ enabled, mode, scenario }) => {
   if (!runtimeRecoveryUser || authStore.user?.username !== runtimeRecoveryUser) return
-  try { localStorage.setItem(intentPreferenceKey, JSON.stringify(config)) } catch { /* best-effort */ }
+  try { localStorage.setItem(intentPreferenceKey, JSON.stringify({ enabled, mode, scenario })) } catch { /* best-effort */ }
 }, { flush: 'sync' })
 watch(() => enemyIntentConfig.value.enabled, enabled => {
   if (!enabled) return
@@ -1214,7 +1215,7 @@ function validateFleetCount(value: number) {
 }
 
 async function generateScenario() {
-  if (sceneLocked.value || scenarioLoading.value) return
+  if (sceneLocked.value || scenarioLoading.value || importingEnemyTrajectory.value) return
   // Every newly generated escort run uses the latest six-craft command profile,
   // including when restoring settings from an older session.
   if (isEscortAlgorithm.value) state.uavCount = state.usvCount = 3
@@ -2171,7 +2172,8 @@ watch((): WorkspaceHeaderState => ({
                     </details>
                     <section v-if="isEscortAlgorithm" class="vf-extended-modes" aria-label="扩展任务模式">
                       <div class="vf-modes-heading"><h4>扩展任务模式（互斥可选）</h4><small>生成场景前配置</small></div>
-                      <EnemyIntentPanel v-model="enemyIntentConfig" :metrics="missionMetrics" :locked="sceneLocked || scenarioLoading" />
+                      <EnemyIntentPanel v-model="enemyIntentConfig" :metrics="missionMetrics" :locked="sceneLocked || scenarioLoading"
+                        @importing="importingEnemyTrajectory = $event" />
                       <Teleport
                         v-if="expandedTrackLayer && props.active && !simulationRuntime.recovering.value"
                         :to="expandedTrackLayer"
@@ -2217,7 +2219,7 @@ watch((): WorkspaceHeaderState => ({
                     <p v-if="sceneSetupError" class="vf-error" role="status">{{ sceneSetupError }}</p>
                     <p v-if="missionActionMessage" class="vf-action-message" role="status">{{ missionActionMessage }}</p>
                     <div class="vf-actions">
-                      <button class="vf-button primary" type="button" :disabled="sceneLocked || !unityReady || scenarioLoading" @click="generateScenario">
+                      <button class="vf-button primary" type="button" :disabled="sceneLocked || !unityReady || scenarioLoading || importingEnemyTrajectory" @click="generateScenario">
                         <RefreshCw :size="15" /> 生成场景
                       </button>
                       <button class="vf-button" type="button" :disabled="!unityReady" @click="resetMission">
@@ -2325,7 +2327,7 @@ watch((): WorkspaceHeaderState => ({
           <div v-if="sceneSetupStatus" class="vf-scene-status" :class="{ error: sceneSetupError }" role="status">
             <span>{{ sceneSetupStatus }}</span>
             <button v-if="sceneSetupError && unityReady && !recoveringScene" type="button"
-              class="vf-button" :disabled="sceneLocked || scenarioLoading" @click="generateScenario">重新生成</button>
+              class="vf-button" :disabled="sceneLocked || scenarioLoading || importingEnemyTrajectory" @click="generateScenario">重新生成</button>
           </div>
           </div>
           </Teleport>

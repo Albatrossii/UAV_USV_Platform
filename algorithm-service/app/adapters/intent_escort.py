@@ -31,10 +31,11 @@ class IntentSceneSimulator(source.build_simulator(source)):
             return False
         return super()._update_GBCSSFLA_capture_state(*args, **kwargs)
 
-    def configure_observation(self, recognizer, rows, automatic):
+    def configure_observation(self, recognizer, rows, automatic, imported=False):
         self.recognizer = recognizer
         self.input_rows = rows
         self.automatic_response = automatic
+        self.imported_replay = imported
         self.observed_frames = 0
         self.observation_status = "WAITING"
         self.manual_override = False
@@ -43,19 +44,20 @@ class IntentSceneSimulator(source.build_simulator(source)):
         self.load_replay(rows, "observing", 0., False)
         replay = self.replay
         length = recognizer.config.window_length
-        offset = replay["enemy"][0] - replay["enemy"][1]
-        enemy = replay["enemy"][1:].copy()
-        own = replay["own"][1:].copy()
+        enemy = replay["enemy"][1:]
+        own = replay["own"][1:]
         times = replay["time"][1:] - replay["entry_duration"]
-        # Same fixed transform and peripheral observation window as the
-        # supplied visualizer. Interpolate by simulation time rather than
-        # teleporting between CSV samples on a GUI timer.
-        observed = enemy[:length] + offset[None, :, :]
-        bridge = max(float(np.linalg.norm(offset, axis=1).max())
-                     / self.enemy_approach_speed, self.dt)
-        replay["enemy"] = np.concatenate([observed, enemy[length - 1:]])
-        replay["own"] = np.concatenate([own[:length], own[length - 1:]])
-        replay["time"] = np.r_[times[:length], times[length - 1:] + bridge]
+        if imported:
+            # Start on the first imported sample, without the preset demo's entry segment.
+            replay["enemy"], replay["own"], replay["time"] = enemy.copy(), own.copy(), times
+        else:
+            offset = replay["enemy"][0] - enemy[0]
+            observed = enemy[:length] + offset[None, :, :]
+            bridge = max(float(np.linalg.norm(offset, axis=1).max())
+                         / self.enemy_approach_speed, self.dt)
+            replay["enemy"] = np.concatenate([observed, enemy[length - 1:]])
+            replay["own"] = np.concatenate([own[:length], own[length - 1:]])
+            replay["time"] = np.r_[times[:length], times[length - 1:] + bridge]
         self.observation_times = times[:length].copy()
         replay["elapsed"] = 0.
         self.phase = "待编队护航 · 双敌艇意图观测"
@@ -66,7 +68,9 @@ class IntentSceneSimulator(source.build_simulator(source)):
             self.escort_only = True
             self.observation_status = "OBSERVING"
             self.frame += 1
-            self.replay["elapsed"] = min(float(self.observation_times[-1]),
+            # Stop at the next observed sample so that even short input intervals
+            # cannot advance the playback and counter by several samples in one step.
+            self.replay["elapsed"] = min(float(self.observation_times[self.observed_frames]),
                                          self.replay["elapsed"] + self.dt)
             for task in self.threats:
                 self._move_enemy(task)
@@ -80,8 +84,9 @@ class IntentSceneSimulator(source.build_simulator(source)):
                     self.inference_result = self.recognizer.classify_window(self.input_rows)
                     intent = self.inference_result["intent"]
                     self.observation_status = "RECOGNIZED"
-                    self.replay["intent"] = intent
-                    self.recognized_intent = intent
+                    if not self.imported_replay:
+                        self.replay["intent"] = intent
+                        self.recognized_intent = intent
                     self.intent_confidence = self.inference_result["confidence"]
                     if self.automatic_response:
                         self.pending_action = RESPONSE_ACTIONS[intent]
@@ -104,12 +109,19 @@ class IntentEscortAdapter(CommandEscortAdapter):
             raise ValueError("当前意图模型仅支持两艘敌艇")
         if (config or {}).get("algorithmCommandProfile") != "escort-20261027":
             raise ValueError("意图识别需要当前护航飞行准备指令配置")
+        if "importedTrajectory" in settings and (config or {}).get("standaloneVirtualSimulation") is not True:
+            raise ValueError("外部轨迹仅用于独立虚拟仿真")
         self.intent_settings = settings
         self.recognizer = PairIntentRecognizer()
-        self.session_id, self.input_rows = self.recognizer.select_session(
-            settings.get("scenario", "random"),
-            int(config["seed"]) if (config or {}).get("seed") is not None else None,
-            settings.get("excludedSessionIds", []))
+        self.imported_file_name = None
+        if "importedTrajectory" in settings:
+            self.imported_file_name, self.input_rows = self.recognizer.import_frames(settings["importedTrajectory"])
+            self.session_id = "imported"
+        else:
+            self.session_id, self.input_rows = self.recognizer.select_session(
+                settings.get("scenario", "random"),
+                int(config["seed"]) if (config or {}).get("seed") is not None else None,
+                settings.get("excludedSessionIds", []))
         super().__init__(run_id, config)
         self.version = "gbcssfla-intent-20261117"
         # Parent scaling preserves physical ship speeds at the Unity boundary.
@@ -121,8 +133,9 @@ class IntentEscortAdapter(CommandEscortAdapter):
         return IntentSceneSimulator(seed=int(self.config.get("seed", 42)), target_count=count)
 
     def configure_simulator(self):
-        self.sim.configure_observation(self.recognizer, self.input_rows,
-                                       self.intent_settings.get("mode", "manual") == "automatic")
+        imported = self.imported_file_name is not None
+        automatic = not imported and self.intent_settings.get("mode", "manual") == "automatic"
+        self.sim.configure_observation(self.recognizer, self.input_rows, automatic, imported=imported)
 
     def _place_shore_encounter(self):
         # Keep the convoy origin and place the selected replay in scene water.
@@ -179,27 +192,31 @@ class IntentEscortAdapter(CommandEscortAdapter):
         sim = self.sim
         length = self.recognizer.config.window_length
         result = sim.inference_result
+        imported = self.imported_file_name is not None
         # The desktop replay internally uses escort_only to suppress tactical
         # action while awaiting recognition/operator input. Its generic
         # "manual withdrawal" phase would misdescribe this waiting state.
         if sim.observation_status == "RECOGNIZED" and sim.escort_only and not sim.manual_override:
-            if sim.pending_action:
+            if imported:
+                frame.phase = f"编队意图：{result['intentName']} · 外部轨迹回放"
+            elif sim.pending_action:
                 frame.phase = f"编队意图：{result['intentName']} · 等待目标进入感知范围"
             elif sim.automatic_response:
                 frame.phase = f"编队意图：{result['intentName']} · 护航监视"
             else:
                 frame.phase = f"编队意图：{result['intentName']} · 等待手动处置"
         frame.metrics["enemyIntent"] = {
-            "enabled": True, "source": "DATASET_REPLAY",
+            "enabled": True, "source": "IMPORTED_REPLAY" if imported else "DATASET_REPLAY",
+            **({"fileName": self.imported_file_name} if imported else {}),
             "modelVersion": "double-usv-45d-transformer-20261117",
             "algorithmVersion": self.version, "sessionId": self.session_id,
-            "mode": self.intent_settings.get("mode", "manual"),
+            "mode": "manual" if imported else self.intent_settings.get("mode", "manual"),
             "scenario": self.intent_settings.get("scenario", "random"),
             "status": sim.observation_status, "observedFrames": sim.observed_frames,
             "windowLength": length, "progress": round(sim.observed_frames / length * 100),
             "targetCodes": ["THREAT-001", "THREAT-002"],
             "responseAction": RESPONSE_ACTIONS.get(result.get("intent"), "")
-                if sim.automatic_response and not sim.manual_override else "manual",
+                if sim.automatic_response and not sim.manual_override else "" if imported else "manual",
             "operatorOverride": sim.manual_override,
             "pendingAction": sim.pending_action or "",
             "replayEnded": bool(sim.replay["ended"]),

@@ -1,5 +1,7 @@
 """Real-checkpoint inference and headless replay integration contracts."""
+import csv
 import math
+from pathlib import Path
 
 import pytest
 
@@ -61,6 +63,74 @@ def test_invalid_pair_timestamps_are_rejected(recognizer):
     rows.loc[rows.usv_id == rows.usv_id.unique()[1], "timestamp"] += .01
     with pytest.raises(ValueError, match="时间戳"):
         recognizer.classify_window(rows)
+
+
+@pytest.fixture
+def imported_trajectory():
+    sample = Path(__file__).with_name("fixtures") / "enemy-intent-track-sample.csv"
+    with sample.open(encoding="utf-8", newline="") as stream:
+        frames = [{key: float(value) for key, value in row.items()} for row in csv.DictReader(stream)]
+    return {"fileName": sample.name, "frames": frames}
+
+
+def test_imported_replay_waits_for_formation_and_classifies_the_moving_window(imported_trajectory):
+    config = shore_config(
+        escortStartAtBerth=True, standaloneVirtualSimulation=True,
+        algorithmCommandProfile="escort-20261027", threatCount=2, previewEnabled=True,
+        enemyIntent={"enabled": True, "mode": "automatic", "importedTrajectory": imported_trajectory},
+    )
+    adapter = build_adapter("ESCORT_GUARD", 1, config)
+    sim = adapter.base.sim
+
+    def positions(frame):
+        return [(target.x, target.y) for target in frame.targets if target.code.startswith("THREAT-")]
+
+    first = adapter.step()
+    initial = positions(first)
+    assert len(initial) == 2
+    assert first.metrics["enemyIntent"]["fileName"] == imported_trajectory["fileName"]
+    start_escort_for_run(adapter, "START")
+    adapter.set_mission_active(True)
+    observed_counts = []
+    pause_checked = False
+    for _ in range(2500):
+        frame = adapter.step()
+        info = frame.metrics["enemyIntent"]
+        if info["status"] == "WAITING":
+            assert positions(frame) == initial
+            assert info["observedFrames"] == 0
+        elif info["status"] == "OBSERVING":
+            assert sim.startup_state == "active"
+            assert "intent" not in info
+            if not observed_counts or info["observedFrames"] != observed_counts[-1]:
+                observed_counts.append(info["observedFrames"])
+            if info["observedFrames"] == 2:
+                assert all(current != start for current, start in zip(positions(frame), initial))
+                if not pause_checked:
+                    adapter.set_mission_active(False)
+                    paused = adapter.step()
+                    assert positions(paused) == positions(frame)
+                    assert paused.metrics["enemyIntent"]["observedFrames"] == 2
+                    adapter.set_mission_active(True)
+                    pause_checked = True
+        else:
+            break
+    assert observed_counts == list(range(1, 32))
+    assert pause_checked
+    assert info["status"] == "RECOGNIZED"
+    assert info["observedFrames"] == 32
+    assert info["source"] == "IMPORTED_REPLAY"
+    assert not info["pendingAction"]
+    assert info["intent"] == adapter.base.recognizer.classify_window(adapter.base.input_rows)["intent"]
+
+
+def test_import_rejects_missing_reference_or_an_incomplete_window(recognizer, imported_trajectory):
+    frames = imported_trajectory["frames"]
+    with pytest.raises(ValueError, match="32"):
+        recognizer.import_frames({**imported_trajectory, "frames": frames[:31]})
+    del frames[0]["reference_x"]
+    with pytest.raises(ValueError, match="reference_x"):
+        recognizer.import_frames(imported_trajectory)
 
 
 def make(mode="manual", scenario="strike"):

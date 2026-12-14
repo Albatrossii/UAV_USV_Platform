@@ -1,4 +1,5 @@
 """CPU inference using the supplied, frozen double-USV 45-feature model."""
+import math
 from pathlib import Path
 
 import numpy as np
@@ -16,6 +17,9 @@ RESPONSE_ACTIONS = {
     "assembly": "escort", "evasion": "guard", "strike": "capture",
     "surveillance": "escort", "tracking": "guard",
 }
+IMPORTED_FRAME_FIELDS = (
+    "timestamp", "boat_1_x", "boat_1_y", "boat_2_x", "boat_2_y", "reference_x", "reference_y",
+)
 
 
 class PairIntentRecognizer:
@@ -62,6 +66,46 @@ class PairIntentRecognizer:
         rows = data.loc[data.session_id == sid].drop(columns=["intent_label"]).copy()
         self.validate_rows(rows)
         return sid, rows
+
+    def import_frames(self, trajectory):
+        if not isinstance(trajectory, dict):
+            raise ValueError("外部轨迹必须包含文件名和同步帧")
+        file_name = trajectory.get("fileName")
+        if not isinstance(file_name, str) or not file_name.strip() or len(file_name) > 255:
+            raise ValueError("外部轨迹文件名无效")
+        frames = trajectory.get("frames")
+        if not isinstance(frames, list) or not self.config.window_length <= len(frames) <= 4096:
+            raise ValueError(f"外部轨迹需要 {self.config.window_length} 至 4096 个同步帧")
+
+        records = []
+        previous_time = None
+        for index, frame in enumerate(frames):
+            if not isinstance(frame, dict):
+                raise ValueError(f"第 {index + 1} 帧必须包含时间和位置字段")
+            values = []
+            for field in IMPORTED_FRAME_FIELDS:
+                value = frame.get(field)
+                try:
+                    valid = type(value) in (int, float) and math.isfinite(value)
+                except OverflowError:
+                    valid = False
+                if not valid:
+                    raise ValueError(f"第 {index + 1} 帧的 {field} 必须是有限数值")
+                values.append(float(value))
+            timestamp, x1, y1, x2, y2, reference_x, reference_y = values
+            if previous_time is not None and not 0. < timestamp - previous_time < math.inf:
+                raise ValueError(f"第 {index + 1} 帧的 timestamp 必须严格递增，且时间间隔有限")
+            previous_time = timestamp
+            for slot, x, y in (("1", x1, y1), ("2", x2, y2)):
+                records.append({
+                    "session_id": "imported", "usv_id": slot, "frame_index": index,
+                    "timestamp": timestamp, "pos_x": x, "pos_y": y,
+                    "target_0_pos_x": reference_x, "target_0_pos_y": reference_y,
+                    "has_reference_target": 1,
+                })
+        rows = pd.DataFrame.from_records(records)
+        self.validate_rows(rows)
+        return file_name, rows
 
     def validate_rows(self, rows):
         boats = [r.sort_values(["frame_index", "timestamp"])

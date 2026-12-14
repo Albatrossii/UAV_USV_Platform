@@ -1,22 +1,54 @@
 <script setup lang="ts">
 import { computed, ref } from 'vue'
 import { intentNames, intentProbabilities } from '@/utils/enemyIntentPresentation'
+import { readImportedEnemyTrajectory, type ImportedEnemyTrajectory } from '@/utils/importedEnemyTrajectory'
 
 export interface EnemyIntentConfig {
   enabled: boolean
   mode: 'manual' | 'automatic'
   scenario: string
+  importedTrajectory?: ImportedEnemyTrajectory
 }
 const props = defineProps<{
   modelValue: EnemyIntentConfig
   metrics?: Record<string, unknown>
   locked?: boolean
 }>()
-const emit = defineEmits<{ 'update:modelValue': [value: EnemyIntentConfig] }>()
+const emit = defineEmits<{
+  'update:modelValue': [value: EnemyIntentConfig]
+  importing: [value: boolean]
+}>()
 function update(patch: Partial<EnemyIntentConfig>) {
   emit('update:modelValue', { ...props.modelValue, ...patch })
 }
 const result = computed(() => props.metrics?.enemyIntent as Record<string, unknown> | undefined)
+const importedResult = computed(() => result.value?.source === 'IMPORTED_REPLAY')
+const importError = ref('')
+const importing = ref(false)
+
+async function importTrajectory(event: Event) {
+  const input = event.target as HTMLInputElement
+  const file = input.files?.[0]
+  input.value = ''
+  if (!file || props.locked || importing.value) return
+  importError.value = ''
+  importing.value = true
+  emit('importing', true)
+  try {
+    const importedTrajectory = await readImportedEnemyTrajectory(file)
+    if (!props.locked && props.modelValue.enabled) update({ importedTrajectory })
+  } catch (error) {
+    importError.value = error instanceof Error ? error.message : '无法读取轨迹文件'
+  } finally {
+    importing.value = false
+    emit('importing', false)
+  }
+}
+
+function usePresetTrajectory() {
+  importError.value = ''
+  update({ importedTrajectory: undefined })
+}
 const statusLabel = computed(() => ({
   WAITING: props.metrics?.startupState === 'forming' ? '正在编队，完成后开始观测' : '等待编队护航后观测',
   OBSERVING: '正在观测双敌艇轨迹',
@@ -37,9 +69,11 @@ const probabilities = computed(() => intentProbabilities(result.value?.probabili
 const names = intentNames
 const trajectorySource = ref<'preset' | 'sensor'>('preset')
 const pipelineStage = computed(() => result.value?.status === 'RECOGNIZED'
-  ? 3
+  ? importedResult.value ? 2 : 3
   : result.value?.status === 'OBSERVING' ? 1 : 0)
-const stages = ['编队准备', '轨迹观测', '模型判别', '策略响应']
+const stages = computed(() => importedResult.value
+  ? ['编队准备', '轨迹观测', '模型判别']
+  : ['编队准备', '轨迹观测', '模型判别', '策略响应'])
 </script>
 
 <template>
@@ -52,7 +86,7 @@ const stages = ['编队准备', '轨迹观测', '模型判别', '策略响应']
     </label>
     <div v-if="modelValue.enabled || result?.enabled" class="enemy-intent-body">
       <template v-if="modelValue.enabled">
-        <label>处置策略
+        <label v-if="!modelValue.importedTrajectory">处置策略
           <select :value="modelValue.mode" :disabled="locked" aria-label="意图识别处置方式"
             @change="update({ mode: ($event.target as HTMLSelectElement).value as EnemyIntentConfig['mode'] })">
             <option value="manual">识别后手动处置</option>
@@ -68,21 +102,32 @@ const stages = ['编队准备', '轨迹观测', '模型判别', '策略响应']
         </fieldset>
         <template v-if="trajectorySource === 'preset'">
           <label>预设轨迹选择
-            <select :value="modelValue.scenario" :disabled="locked" aria-label="预设轨迹选择"
+            <select :value="modelValue.scenario" :disabled="locked || !!modelValue.importedTrajectory" aria-label="预设轨迹选择"
               @change="update({ scenario: ($event.target as HTMLSelectElement).value })">
               <option value="random">随机轮换</option>
               <option v-for="(name, code) in names" :key="code" :value="code">{{ name }}态势</option>
             </select>
           </label>
           <div class="trajectory-placeholder">
-            <strong>外部轨迹导入（CSV / JSON）</strong>
-            <small>预留导入位置，当前使用上方预设轨迹。</small>
+            <label>
+              <strong>外部轨迹导入（CSV / JSON）</strong>
+              <input class="trajectory-file" type="file" accept=".csv,.json" :disabled="locked || importing"
+                @change="importTrajectory">
+            </label>
+            <small v-if="importing" role="status">正在读取轨迹…</small>
+            <small v-if="importError" class="enemy-intent-error" role="alert">{{ importError }}</small>
+            <template v-if="modelValue.importedTrajectory">
+              <small class="trajectory-filename">{{ modelValue.importedTrajectory.fileName }} · {{ modelValue.importedTrajectory.frames.length }} 帧</small>
+              <small>本次场景使用此文件进行仿真回放和识别。</small>
+              <button type="button" class="trajectory-reset" :disabled="locked || importing" @click="usePresetTrajectory">恢复预设轨迹</button>
+            </template>
+            <small v-else>使用同一平面坐标系，坐标单位为米，时间单位为秒。</small>
           </div>
-          <p v-if="modelValue.scenario === 'random'">每次生成场景从本轮尚未使用的预设轨迹中随机选取一条。</p>
+          <p v-if="!modelValue.importedTrajectory && modelValue.scenario === 'random'">每次生成场景从本轮尚未使用的预设轨迹中随机选取一条。</p>
         </template>
         <p v-else class="trajectory-placeholder">
           <strong>实时轨迹感知 · 接入预览</strong>
-          <span>雷达、光电与 AIS 可提供连续观测轨迹。当前仿真仍使用已选的预设轨迹。</span>
+          <span>雷达、光电与 AIS 可提供连续观测轨迹。当前仿真使用{{ modelValue.importedTrajectory ? '已导入的外部轨迹' : '已选的预设轨迹' }}。</span>
         </p>
         <p>两艘敌艇共享编队意图。配置后生成场景，启动编队护航并观测 32 帧。</p>
       </template>
@@ -102,8 +147,9 @@ const stages = ['编队准备', '轨迹观测', '模型判别', '策略响应']
         </template>
         <template v-if="result.status === 'RECOGNIZED'">
           <div class="enemy-intent-recognized">{{ result.intentName }} <span>{{ (Number(result.confidence) * 100).toFixed(1) }}%</span></div>
-          <span>{{ responseStatus }}</span>
-          <small v-if="awaitingOperator">可展开下方语音与文本控制，输入或说出处置指令。</small>
+          <span v-if="importedResult">已观测 {{ result.observedFrames }}/{{ result.windowLength }} 帧</span>
+          <span v-else>{{ responseStatus }}</span>
+          <small v-if="!importedResult && awaitingOperator">可展开下方语音与文本控制，输入或说出处置指令。</small>
           <div class="enemy-intent-probabilities">
             <div v-for="item in probabilities" :key="item.code" :class="{ winner: item.code === result.intent }">
               <span>{{ item.name }} {{ (item.value * 100).toFixed(1) }}%</span>
@@ -111,10 +157,10 @@ const stages = ['编队准备', '轨迹观测', '模型判别', '策略响应']
             </div>
           </div>
           <small v-if="probabilities[0] && probabilities[1] && probabilities[0].value - probabilities[1].value < .1">前两类概率接近，请结合轨迹观察。</small>
-          <small v-if="result.replayEnded">原轨迹已结束，处置继续</small>
+          <small v-if="result.replayEnded">{{ importedResult ? '轨迹回放已结束' : '原轨迹已结束，处置继续' }}</small>
         </template>
         <span v-if="result.status === 'ERROR'" class="enemy-intent-error">{{ result.error }}</span>
-        <small>数据来源：预设轨迹回放 · 非实机在线识别</small>
+        <small class="trajectory-filename">{{ importedResult ? `数据来源：外部轨迹回放 · ${result.fileName}` : '数据来源：预设轨迹回放 · 非实机在线识别' }}</small>
       </div>
     </div>
   </section>
@@ -172,6 +218,11 @@ select { box-sizing: border-box; width: 100%; min-width: 0; min-height: 30px; pa
 .trajectory-options input:focus-visible + span, .enemy-intent-enable input:focus-visible, select:focus-visible { outline: 2px solid #2dd4bf; outline-offset: 2px; }
 .trajectory-placeholder { display: grid; gap: 3px; padding: 7px; border: 1px dashed #37616b; border-radius: 5px; background: #0d2830; }
 .trajectory-placeholder strong { color: #b8e2de; font-size: 10px; }
+.trajectory-file, .trajectory-reset { min-width: 0; max-width: 100%; color: #e6f6f4; font: inherit; }
+.trajectory-file::file-selector-button, .trajectory-reset { padding: 4px 8px; border: 1px solid #286b66; border-radius: 4px; background: #143b3e; color: #d7eeed; }
+.trajectory-reset { justify-self: start; cursor: pointer; }
+.trajectory-reset:disabled { cursor: not-allowed; opacity: .55; }
+.trajectory-filename { overflow-wrap: anywhere; }
 p, small { margin: 0; color: #a6c1c1; font-size: 11px; line-height: 1.6; }
 .enemy-intent-result { display: grid; gap: 7px; padding: 8px; border: 1px solid #1e444d; border-radius: 6px; background: #081c22; font-size: 11px; }
 .enemy-intent-observation { display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: center; gap: 6px; font-variant-numeric: tabular-nums; }

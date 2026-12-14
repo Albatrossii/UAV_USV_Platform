@@ -764,6 +764,45 @@ describe('VirtualFleetConfigView minimal simulation interface', () => {
     expect(restored.setup.buildAlgorithmPrepareConfig([]).enemyIntent?.excludedSessionIds).toEqual(['sample-a', 'sample-b'])
   })
 
+  it('sends imported CSV and JSON frames with the scene configuration and restores the preset on removal', async () => {
+    const view = await createView()
+    Object.assign(view.setup.state, { algorithm: 'ESCORT_GUARD', mission: 'STOPPED' })
+    await flushPromises()
+    await view.wrapper.get('.enemy-intent-panel input[type="checkbox"]').setValue(true)
+    const frames = Array.from({ length: 32 }, (_, timestamp) => ({
+      timestamp, boat_1_x: timestamp, boat_1_y: 1, boat_2_x: timestamp + 2, boat_2_y: 3,
+      reference_x: 0, reference_y: 0,
+    }))
+    const headers = Object.keys(frames[0]!)
+    const csv = [headers.join(','), ...frames.map(frame => Object.values(frame).join(','))].join('\r\n')
+    const input = view.wrapper.get('input[type="file"]')
+    for (const [name, content] of [['tracks.csv', csv], ['tracks.json', JSON.stringify(frames)]] as const) {
+      const file = new File([content], name)
+      Object.defineProperty(file, 'text', { value: async () => content })
+      Object.defineProperty(input.element, 'files', { configurable: true, value: [file] })
+      await input.trigger('change')
+      await flushPromises()
+      expect(view.setup.buildAlgorithmPrepareConfig([]).enemyIntent).toMatchObject({
+        importedTrajectory: { fileName: name, frames },
+      })
+      expect(view.wrapper.text()).toContain(`${name} · 32 帧`)
+    }
+
+    const invalid = new File([], 'unsorted.json')
+    Object.defineProperty(invalid, 'text', { value: async () => JSON.stringify([...frames].reverse()) })
+    Object.defineProperty(input.element, 'files', { configurable: true, value: [invalid] })
+    await input.trigger('change')
+    await flushPromises()
+    expect(view.wrapper.get('.enemy-intent-panel [role="alert"]').text()).toContain('timestamp 必须大于上一帧')
+    expect(view.setup.buildAlgorithmPrepareConfig([]).enemyIntent).toMatchObject({
+      importedTrajectory: { fileName: 'tracks.json', frames },
+    })
+
+    await view.wrapper.get('.trajectory-reset').trigger('click')
+    expect(view.setup.buildAlgorithmPrepareConfig([]).enemyIntent?.importedTrajectory).toBeUndefined()
+    expect(view.wrapper.get('[aria-label="预设轨迹选择"]').attributes('disabled')).toBeUndefined()
+  })
+
   it('remembers the chosen intent sample without depending on a recoverable algorithm frame', async () => {
     const initial = await createView()
     Object.assign(initial.setup.state, { algorithm: 'ESCORT_GUARD', mission: 'STOPPED' })
