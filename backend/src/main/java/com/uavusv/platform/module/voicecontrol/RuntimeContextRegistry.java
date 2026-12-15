@@ -29,6 +29,9 @@ public class RuntimeContextRegistry {
         final BooleanSupplier alive;
         volatile Long heartbeatNanos, sceneNanos;
         volatile boolean faulted;
+        private volatile FrameSnapshot latestFrame;
+        private volatile long persistedFrameSequence;
+        private boolean frameInputClosed;
 
         Channel(String ref, String gen, Consumer<JsonNode> sender, BooleanSupplier alive) {
             this.ref = ref;
@@ -37,6 +40,8 @@ public class RuntimeContextRegistry {
             this.alive = alive;
         }
     }
+
+    private record FrameSnapshot(long sequence, long membershipVersion, ObjectNode fields) {}
 
     public RuntimeContextRegistry(
             VoiceStore s, VoiceJson j, VoiceTime t, VoiceAccess a, VoiceSettings settings) {
@@ -49,6 +54,7 @@ public class RuntimeContextRegistry {
 
     public ObjectNode register(long runId, String algorithmCode, String configHash) {
         long user = access.user(true);
+        String username = access.authenticatedUsername();
         if (runId <= 0) throw VoiceFailure.bad();
         return store.locked(
                 () -> {
@@ -84,13 +90,25 @@ public class RuntimeContextRegistry {
                     c.putArray("capabilities");
                     c.putArray("_members");
                     store.context(c);
+                    c.put("_frameOwnerUsername", username);
                     return c;
                 });
     }
 
     public void attach(
             String ref, String generation, Consumer<JsonNode> sender, BooleanSupplier alive) {
-        channels.put(ref, new Channel(ref, generation, sender, alive));
+        channels.compute(ref, (key, previous) -> {
+            var next = new Channel(ref, generation, sender, alive);
+            if (previous != null && generation.equals(previous.generation)) {
+                synchronized (previous) {
+                    next.latestFrame = previous.latestFrame;
+                    next.persistedFrameSequence = previous.persistedFrameSequence;
+                    next.frameInputClosed = previous.frameInputClosed;
+                    previous.frameInputClosed = true;
+                }
+            }
+            return next;
+        });
     }
 
     public Channel channel(String ref) {
@@ -99,18 +117,10 @@ public class RuntimeContextRegistry {
 
     public ObjectNode require(String ref, long user) {
         VoiceJson.uuid(ref);
-        var c = store.get("voice_runtime_context", ref);
+        var c = current(ref);
         if (c == null || c.path("_owner").asLong() != user)
             throw new VoiceFailure(404, "RESOURCE_NOT_FOUND");
         return c;
-    }
-
-    public void owner(String ref) {
-        store.locked(
-                () -> {
-                    require(ref, access.user(false));
-                    return null;
-                });
     }
 
     public boolean freshScene(ObjectNode c) {
@@ -135,6 +145,7 @@ public class RuntimeContextRegistry {
     }
 
     public ObjectNode view(ObjectNode c) {
+        mergeFrame(c, channel(c.path("_id").asText()));
         var v = publicView(c);
         v.put("sceneReady", systemOverview(c) ? c.path("sceneReady").asBoolean() : freshScene(c));
         return v;
@@ -254,47 +265,93 @@ public class RuntimeContextRegistry {
     }
 
     public void frame(String ref, String gen, JsonNode frame) {
-        store.locked(
-                () -> {
-                    var c = store.get("voice_runtime_context", ref);
-                    if (c == null || !gen.equals(c.path("runtimeGeneration").asText())) return null;
-                    long sequence = frame.path("sequence").asLong();
-                    if (sequence <= c.path("latestFrameSequence").asLong()) return null;
-                    var codes = new TreeSet<String>();
-                    for (var agent : frame.path("agents")) {
-                        String code = agent.path("deviceCode").asText();
-                        if (code.matches("[A-Za-z0-9_.:-]{1,96}")) codes.add(code);
-                    }
-                    if (codes.size() > 200) {
-                        var ch = channel(ref);
-                        if (ch != null) ch.faulted = true;
-                        return null;
-                    }
-                    var members = json.mapper.valueToTree(codes);
-                    if (!members.equals(c.path("_members"))) {
-                        c.set("_members", members);
-                        bump(c);
-                    }
-                    c.put("latestFrameSequence", sequence);
-                    var states = json.object();
-                    for (var agent : frame.path("agents")) {
-                        String code = agent.path("deviceCode").asText();
-                        var state = states.putObject(code);
-                        state.put("motionState", agent.path("status").asText("ACTIVE"));
-                        JsonNode override = frame.path("metrics").path("deviceControlStates").path(code);
-                        if (override.isObject()) state.setAll((ObjectNode) override);
-                    }
-                    c.set("_deviceStates", states);
-                    c.put("_algorithmCommandProfile", frame.path("metrics").path("algorithmCommandProfile").asText());
-                    c.put("_deploymentState", frame.path("metrics").path("deploymentState").asText());
-                    c.set("_presetCommands", frame.path("metrics").path("presetCommands").deepCopy());
-                    var targets = json.object();
-                    for (JsonNode target : frame.path("targets")) if (target.path("visible").asBoolean(true))
-                        targets.set(target.path("code").asText(), target.deepCopy());
-                    c.set("_algorithmTargets", targets);
-                    store.save("voice_runtime_context", c);
-                    return null;
-                });
+        Channel ch = channel(ref);
+        if (ch == null || !gen.equals(ch.generation)) return;
+        long sequence = frame.path("sequence").asLong();
+        synchronized (ch) {
+            FrameSnapshot previous = ch.latestFrame;
+            if (ch.frameInputClosed || sequence <= (previous == null ? 0 : previous.sequence())) return;
+            var codes = new TreeSet<String>();
+            var metrics = frame.path("metrics");
+            var states = json.object();
+            for (var agent : frame.path("agents")) {
+                String code = agent.path("deviceCode").asText();
+                if (code.matches("[A-Za-z0-9_.:-]{1,96}")) codes.add(code);
+                var state = states.putObject(code);
+                state.put("motionState", agent.path("status").asText("ACTIVE"));
+                JsonNode override = metrics.path("deviceControlStates").path(code);
+                if (override.isObject()) state.setAll((ObjectNode) override.deepCopy());
+            }
+            if (codes.size() > 200) {
+                ch.faulted = true;
+                return;
+            }
+            var fields = json.object();
+            fields.put("latestFrameSequence", sequence);
+            JsonNode members = json.mapper.valueToTree(codes);
+            fields.set("_members", members);
+            fields.set("_deviceStates", states);
+            fields.put("_algorithmCommandProfile", metrics.path("algorithmCommandProfile").asText());
+            fields.put("_deploymentState", metrics.path("deploymentState").asText());
+            fields.set("_presetCommands", metrics.path("presetCommands").deepCopy());
+            var targets = fields.putObject("_algorithmTargets");
+            for (var target : frame.path("targets")) {
+                if (target.path("visible").asBoolean(true))
+                    targets.set(target.path("code").asText(), target.deepCopy());
+            }
+            long membershipVersion = previous == null ? 0 : previous.membershipVersion();
+            var previousMembers = previous == null ? json.mapper.createArrayNode() : previous.fields().path("_members");
+            if (!members.equals(previousMembers)) membershipVersion++;
+            ch.latestFrame = new FrameSnapshot(sequence, membershipVersion, fields);
+        }
+    }
+
+    ObjectNode current(String ref) {
+        var context = store.get("voice_runtime_context", ref);
+        mergeFrame(context, channel(ref));
+        return context;
+    }
+
+    private boolean mergeFrame(ObjectNode context, Channel ch) {
+        if (context == null || ch == null || !ch.generation.equals(context.path("runtimeGeneration").asText()))
+            return false;
+        FrameSnapshot snapshot = ch.latestFrame;
+        if (snapshot == null || snapshot.sequence() <= context.path("latestFrameSequence").asLong())
+            return false;
+        long membershipChanges = snapshot.membershipVersion() - context.path("_frameMembershipVersion").asLong();
+        context.setAll(snapshot.fields().deepCopy());
+        context.put("_frameMembershipVersion", snapshot.membershipVersion());
+        if (membershipChanges > 0) {
+            long version = context.path("contextVersion").asLong() + membershipChanges;
+            // Match the number type Jackson uses when loading the same context from storage.
+            if (version <= Integer.MAX_VALUE) context.put("contextVersion", (int) version);
+            else context.put("contextVersion", version);
+        }
+        return true;
+    }
+
+    void persistFrames() {
+        for (Channel ch : channels.values()) {
+            FrameSnapshot latest = ch.latestFrame;
+            if (latest == null || latest.sequence() <= ch.persistedFrameSequence) continue;
+            ch.persistedFrameSequence = store.locked(() -> {
+                var context = store.get("voice_runtime_context", ch.ref);
+                if (channel(ch.ref) != ch || context == null
+                        || !ch.generation.equals(context.path("runtimeGeneration").asText()))
+                    return latest.sequence();
+                if (mergeFrame(context, ch)) store.save("voice_runtime_context", context);
+                return context.path("latestFrameSequence").asLong();
+            });
+        }
+    }
+
+    private Channel closeFrameInput(String ref, String generation) {
+        Channel ch = channel(ref);
+        if (ch == null || !generation.equals(ch.generation)) return null;
+        synchronized (ch) {
+            ch.frameInputClosed = true;
+        }
+        return ch;
     }
 
     void state(ObjectNode c, String state, long version) {
@@ -310,17 +367,18 @@ public class RuntimeContextRegistry {
     }
 
     public void ended(String ref, String gen) {
+        var ch = closeFrameInput(ref, gen);
         store.locked(
                 () -> {
                     var c = store.get("voice_runtime_context", ref);
                     if (c == null || !gen.equals(c.path("runtimeGeneration").asText())) return null;
-                    var ch = channel(ref);
                     if (ch != null) {
                         ch.faulted = true;
                         ch.sceneNanos = null;
                     }
                     if (!Set.of("STOPPED", "CANCELLED", "COMPLETED", "FAILED")
                             .contains(c.path("state").asText())) c.put("state", "LOST");
+                    mergeFrame(c, ch);
                     bump(c);
                     store.save("voice_runtime_context", c);
                     for (var p :
@@ -357,5 +415,6 @@ public class RuntimeContextRegistry {
                     }
                     return null;
                 });
+        if (ch != null) ch.latestFrame = null;
     }
 }

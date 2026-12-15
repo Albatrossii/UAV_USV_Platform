@@ -348,13 +348,14 @@ public class AlgorithmRuntimeManager {
 
     public JsonNode latestFrame(Long runId, long afterSequence) {
         RuntimeHandle handle = requireHandle(runId);
-        if (voiceBridge != null) voiceBridge.read(handle.voiceContext);
-        return handle.latestSequence.get() > afterSequence ? handle.latestFrame.get() : null;
+        if (voiceBridge != null) voiceBridge.readFrames(handle.voiceContext);
+        JsonNode frame = handle.latestFrame.get();
+        return frame != null && frame.path("sequence").asLong() > afterSequence ? frame : null;
     }
 
     public List<JsonNode> framesAfter(Long runId, long afterSequence) {
         RuntimeHandle handle = requireHandle(runId);
-        if (voiceBridge != null) voiceBridge.read(handle.voiceContext);
+        if (voiceBridge != null) voiceBridge.readFrames(handle.voiceContext);
         List<JsonNode> frames = new ArrayList<>();
         synchronized (handle.frameBuffer) {
             for (JsonNode frame : handle.frameBuffer) {
@@ -445,7 +446,6 @@ public class AlgorithmRuntimeManager {
                         handle.ready.countDown();
                     } else if ("frame".equals(eventType)) {
                         JsonNode frame = event.path("payload");
-                        if (voiceBridge != null && handle.voiceContext != null) voiceBridge.frame(handle.voiceContext, frame);
                         handle.latestFrame.set(frame);
                         long sequence = frame.path("sequence").asLong();
                         handle.latestSequence.set(sequence);
@@ -453,6 +453,7 @@ public class AlgorithmRuntimeManager {
                             handle.frameBuffer.addLast(frame);
                             while (handle.frameBuffer.size() > 300) handle.frameBuffer.removeFirst();
                         }
+                        if (voiceBridge != null && handle.voiceContext != null) voiceBridge.frame(handle.voiceContext, frame);
                         if (sequence >= 1) {
                             handle.initialFrameReady.countDown();
                             if (handle.firstFrameLogged.compareAndSet(false, true)) {
