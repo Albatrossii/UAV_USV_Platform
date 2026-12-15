@@ -1,10 +1,10 @@
 """Headless bridge for the supplied GBCSSFLA + pair-intent replay demo.
 
-The supplied simulator/model remain unchanged. Only observation scheduling,
-protocol compatibility and frame metadata live here. This is a dataset replay,
-not a live-sensor classifier or the voice-intent service.
+The supplied simulator and model remain unchanged. This adapter schedules
+observations and prepares animation keyframes for the dataset replay.
 """
 from contextlib import redirect_stdout
+import math
 import sys
 
 import numpy as np
@@ -50,12 +50,21 @@ class IntentSceneSimulator(source.build_simulator(source)):
         enemy = replay["enemy"][1:].copy()
         own = replay["own"][1:].copy()
         times = replay["time"][1:] - replay["entry_duration"]
-        # Same fixed transform and peripheral observation window as the
-        # supplied visualizer. Interpolate by simulation time rather than
-        # teleporting between CSV samples on a GUI timer.
+        # Interpolate the display track in simulation time. The recognizer
+        # continues to read the original samples from input_rows.
         observed = enemy[:length] + offset[None, :, :]
         bridge = max(float(np.linalg.norm(offset, axis=1).max())
                      / self.enemy_approach_speed, self.dt)
+        if standalone_replay:
+            # Some recordings open with long holds. Spread the existing entry
+            # translation across the observation window and the remaining bridge.
+            # Reserve time for the faster boat's recorded motion each interval
+            # so the shared translation preserves spacing and the speed limit.
+            distances = np.linalg.norm(np.diff(observed, axis=0), axis=2)
+            reserved = distances.max(axis=1) / self.enemy_approach_speed
+            spare = np.maximum(0., np.diff(times[:length]) - reserved)
+            progress = np.cumsum(spare) / (bridge + spare.sum())
+            observed[1:] -= progress[:, None, None] * offset
         replay["enemy"] = np.concatenate([observed, enemy[length - 1:]])
         replay["own"] = np.concatenate([own[:length], own[length - 1:]])
         replay["time"] = np.r_[times[:length], times[length - 1:] + bridge]
@@ -143,6 +152,34 @@ class IntentEscortAdapter(CommandEscortAdapter):
         self.sim.configure_observation(self.recognizer, self.input_rows,
                                        self.intent_settings.get("mode", "manual") == "automatic",
                                        self.config.get("standaloneVirtualSimulation") is True)
+        self._strike_preset = self.sim.standalone_replay and self.intent_settings.get("scenario") == "strike"
+        if self._strike_preset:
+            self.sim.replay["enemy"] = self._strike_keyframes(0)
+
+    def _strike_keyframes(self, start):
+        """Stage the two models in the recorded escort's local animation space."""
+        replay = self.sim.replay
+        window = self.recognizer.config.window_length
+        times, own = replay["time"], replay["own"]
+        boats = replay["enemy"].copy()
+        # Keep the clip's distances at the observation, transition and end
+        # keys. Each boat has its own axis instead of a shared sideways slide.
+        keys = sorted({start, window - 1, window, len(times) - 1})
+        offsets = boats[keys] - own[keys, None, :]
+        radii = np.linalg.norm(offsets, axis=2)
+        for i, radius in enumerate(radii[0]):
+            if radius < 1e-8:
+                continue
+            scale = np.interp(times[start + 1:], times[keys], radii[:, i] / radius)
+            boats[start + 1:, i] = own[start + 1:] + scale[:, None] * offsets[0, i]
+        return boats
+
+    def _tracks_in_water(self, water, tracks):
+        for track in tracks:
+            points = ((track - self.native_origin[:2]) * self.scale + self.scene_origin[:2]).tolist()
+            if not all(water.route_clear(a, b) for a, b in zip(points, points[1:])):
+                return False
+        return True
 
     def _place_shore_encounter(self):
         # Keep the convoy origin and place the selected replay in scene water.
@@ -163,15 +200,13 @@ class IntentEscortAdapter(CommandEscortAdapter):
             theta = np.deg2rad(angle)
             c, s = np.cos(theta), np.sin(theta)
             rotation = np.array([[c, -s], [s, c]])
-            enemy = (replay["enemy"] - center) @ rotation.T
-            own = (replay["own"] - center) @ rotation.T
+            enemy = (replay["enemy"] - center) @ rotation.T + center
+            own = (replay["own"] - center) @ rotation.T + center
             tracks = [*enemy.transpose(1, 0, 2), own]
-            scene_tracks = [(track * self.scale + self.scene_origin[:2]).tolist() for track in tracks]
-            if not all(water.route_clear(start, end) for track in scene_tracks
-                       for start, end in zip(track, track[1:])):
+            if not self._tracks_in_water(water, tracks):
                 continue
-            replay["enemy"] = enemy + center
-            replay["own"] = own + center
+            replay["enemy"] = enemy
+            replay["own"] = own
             return
         raise ValueError("所选意图回放轨迹无法放入已验证水域，请选择其他演示轨迹")
 
@@ -193,11 +228,38 @@ class IntentEscortAdapter(CommandEscortAdapter):
             self.sim.observation_status = "CANCELLED"
             self.sim.pending_action = None
 
+    def _present_strike_replay(self, frame, was_observing):
+        sim = self.sim
+        if not sim.standalone_replay:
+            return
+        recognized = sim.observation_status == "RECOGNIZED" and sim.inference_result.get("intent") == "strike"
+        if not recognized and not (self._strike_preset and sim.observation_status in {"WAITING", "OBSERVING"}):
+            return
+        if recognized and was_observing and not self._strike_preset:
+            # Random clips keep their original first window. Only animate the
+            # remaining keys once a result is available, without moving the join.
+            join = self.recognizer.config.window_length - 1
+            boats = self._strike_keyframes(join)
+            if not self.berth_layout or self._tracks_in_water(
+                    NativeReturnPlanner(self.config), boats[join:].transpose(1, 0, 2)):
+                sim.replay["enemy"] = boats
+        # Unity and the inset map share these display headings. Use the
+        # final frame positions so the bow stays aligned even when held.
+        escort = next(t for t in frame.targets if t.type == "ESCORT_TARGET")
+        for boat in frame.targets:
+            if boat.type != "THREAT_TARGET":
+                continue
+            dx, dy = escort.x - boat.x, escort.y - boat.y
+            if math.hypot(dx, dy) > 1e-8:
+                boat.heading = math.degrees(math.atan2(dy, dx)) % 360
+
     def step(self):
+        was_observing = self.sim.observation_status == "OBSERVING"
         # The supplied desktop simulator prints capture diagnostics. stdout
         # belongs exclusively to the runner's JSON protocol.
         with redirect_stdout(sys.stderr):
             frame = super().step()
+        self._present_strike_replay(frame, was_observing)
         sim = self.sim
         length = self.recognizer.config.window_length
         result = sim.inference_result
