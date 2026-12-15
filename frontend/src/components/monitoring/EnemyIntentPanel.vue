@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { computed, ref } from 'vue'
-import { intentNames, intentProbabilities } from '@/utils/enemyIntentPresentation'
+import { intentNames, intentProbabilities, stagedIntentResponseLabel } from '@/utils/enemyIntentPresentation'
 
 export interface EnemyIntentConfig {
   enabled: boolean
@@ -30,6 +30,8 @@ const awaitingOperator = computed(() => result.value?.status === 'RECOGNIZED'
 const responseStatus = computed(() => {
   if (result.value?.operatorOverride) return '人工接管'
   if (awaitingOperator.value) return '等待人工指令'
+  const stagedResponse = stagedIntentResponseLabel(result.value)
+  if (stagedResponse) return stagedResponse
   if (result.value?.pendingAction) return `${actionLabel.value} · 等待进入感知范围后执行`
   return '自动处置' + (actionLabel.value ? ` · ${actionLabel.value}` : '')
 })

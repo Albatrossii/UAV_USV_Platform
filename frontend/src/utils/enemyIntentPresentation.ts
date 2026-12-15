@@ -3,6 +3,23 @@ import type { AlgorithmRuntimeFrame, AlgorithmTargetFrame } from '@/types/missio
 export const intentNames: Record<string, string> = {
   assembly: '集结', evasion: '规避', strike: '打击', surveillance: '监视', tracking: '跟踪',
 }
+export function stagedIntentResponseLabel(result: Record<string, unknown> | undefined) {
+  switch (result?.responseStage) {
+    case 'WAITING_FOR_GUARD':
+      return '等待感知后开始守卫'
+    case 'GUARDING': {
+      const ready = `守卫就位 ${result.readyGuardCount ?? 0}/2`
+      return typeof result.captureStartError === 'string' && result.captureStartError
+        ? `${ready} · 暂未切换围捕 · ${result.captureStartError}` : ready
+    }
+    case 'CAPTURING':
+      return '协同围捕中'
+    case 'CAPTURE_COMPLETE':
+      return '协同围捕完成'
+    default:
+      return ''
+  }
+}
 export function intentProbabilities(value: unknown) {
   const record = value && typeof value === 'object' ? value as Record<string, unknown> : {}
   return Object.entries(intentNames).map(([code, name]) => ({

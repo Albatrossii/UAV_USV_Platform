@@ -2,7 +2,8 @@
 import { computed, onBeforeUnmount, onMounted, ref, shallowRef, watch } from 'vue'
 import type { AlgorithmRuntimeFrame } from '@/types/mission'
 import {
-  appendEnemyTracks, emptyEnemyTracks, projectUnityTarget, showsEnemyTracks, type EnemyTrackHistory, type UnityTargetView,
+  appendEnemyTracks, emptyEnemyTracks, projectUnityTarget, showsEnemyTracks, stagedIntentResponseLabel,
+  type EnemyTrackHistory, type UnityTargetView,
 } from '@/utils/enemyIntentPresentation'
 
 const props = defineProps<{
@@ -135,8 +136,13 @@ const status = computed(() => {
     OBSERVING: '轨迹观测中', RECOGNIZED: '意图已识别',
     ERROR: '识别未完成', CANCELLED: '观测已取消' } as Record<string, string>)[String(result.value?.status)] ?? '等待识别数据'
 })
-const action = computed(() => result.value?.operatorOverride ? '人工接管' : result.value?.pendingAction
-  ? '等待目标进入感知范围' : ({ capture: '协同围捕', guard: '守卫拦阻', escort: '护航监视', manual: '等待人工指令' } as Record<string, string>)[String(result.value?.responseAction)] ?? '等待模型判别')
+const action = computed(() => {
+  if (result.value?.operatorOverride) return '人工接管'
+  const stagedResponse = stagedIntentResponseLabel(result.value)
+  if (stagedResponse) return stagedResponse
+  if (result.value?.pendingAction) return '等待目标进入感知范围'
+  return ({ capture: '协同围捕', guard: '守卫拦阻', escort: '护航监视', manual: '等待人工指令' } as Record<string, string>)[String(result.value?.responseAction)] ?? '等待模型判别'
+})
 const progress = computed(() => Math.min(100, Math.max(0, Number(result.value?.progress) || 0)))
 const protectedTarget = computed(() => (targetView.value?.targets ?? props.frame?.targets)
   ?.find(t => t.type === 'ESCORT_TARGET' && t.visible !== false))

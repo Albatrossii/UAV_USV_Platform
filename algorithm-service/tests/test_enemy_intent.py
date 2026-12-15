@@ -206,3 +206,78 @@ def test_auto_strike_completes_both_targets_without_polluting_runner_stdout(caps
     assert all(t.state == "captured" for t in adapter.base.sim.threats)
     assert frame.metrics["hullClearanceSatisfied"]
     assert capsys.readouterr().out == ""
+
+
+def test_standalone_strike_guards_before_capturing_both_targets(capsys, monkeypatch):
+    config = shore_config(
+        escortStartAtBerth=True, standaloneVirtualSimulation=True,
+        algorithmCommandProfile="escort-20261027", threatCount=2, previewEnabled=True,
+        enemyIntent={"enabled": True, "mode": "automatic", "scenario": "strike"},
+    )
+    adapter = build_adapter("ESCORT_GUARD", 1, config)
+    sim = adapter.base.sim
+    start_capture = sim.start_GBCSSFLA_capture
+    capture_attempts = []
+
+    def check_guard_before_capture():
+        assert sim.strike_response_stage == "GUARDING"
+        assert all(sim.formation_ready(task.threat_id) for task in sim.threats)
+        capture_attempts.append(True)
+        return start_capture()
+
+    monkeypatch.setattr(sim, "start_GBCSSFLA_capture", check_guard_before_capture)
+    adapter.step()
+    start_escort_for_run(adapter, "START")
+    adapter.set_mission_active(True)
+    stages = []
+    saw_two_detected_before_ready = False
+    for _ in range(2500):
+        frame = adapter.step()
+        info = frame.metrics["enemyIntent"]
+        stage = info.get("responseStage")
+        if stage and (not stages or stages[-1] != stage):
+            stages.append(stage)
+            if stage == "GUARDING":
+                assert len(sim.detected_threats) == 1
+                assert frame.metrics["algorithmMode"] == "GUARD"
+                elapsed = sim.replay["elapsed"]
+                adapter.set_mission_active(False)
+                paused = adapter.step().metrics["enemyIntent"]
+                assert paused["responseStage"] == "GUARDING"
+                assert sim.replay["elapsed"] == elapsed
+                adapter.set_mission_active(True)
+            elif stage == "CAPTURING":
+                assert frame.metrics["algorithmMode"] == "CAPTURE"
+        if stage == "GUARDING":
+            assert not sim.GBCSSFLA_active
+            if len(sim.detected_threats) == 2 and info["readyGuardCount"] < 2:
+                saw_two_detected_before_ready = True
+        if frame.metrics["captureComplete"]:
+            break
+
+    assert saw_two_detected_before_ready
+    assert stages == ["WAITING_FOR_GUARD", "GUARDING", "CAPTURING", "CAPTURE_COMPLETE"]
+    assert len(capture_attempts) == 1
+    assert frame.metrics["captureComplete"]
+    assert capsys.readouterr().out == ""
+
+
+def test_manual_withdrawal_cancels_staged_capture():
+    adapter = make("automatic")
+    sim = adapter.base.sim
+    sim.inference_result = adapter.base.recognizer.classify_window(adapter.base.input_rows)
+    sim.observation_status = "RECOGNIZED"
+    sim.strike_response_stage = "GUARDING"
+    sim.startup_state = "active"
+    sim.escort_only = False
+    for task in sim.threats:
+        task.state = "detected"
+    adapter.set_mission_active(True)
+
+    adapter.execute_preset(0, "escort-20261027", "manual-withdrawal")
+    frame = adapter.step()
+    info = frame.metrics["enemyIntent"]
+    assert info["operatorOverride"]
+    assert "responseStage" not in info
+    assert info["responseAction"] == "manual"
+    assert not sim.GBCSSFLA_active

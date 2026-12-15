@@ -31,7 +31,7 @@ class IntentSceneSimulator(source.build_simulator(source)):
             return False
         return super()._update_GBCSSFLA_capture_state(*args, **kwargs)
 
-    def configure_observation(self, recognizer, rows, automatic):
+    def configure_observation(self, recognizer, rows, automatic, standalone_replay):
         self.recognizer = recognizer
         self.input_rows = rows
         self.automatic_response = automatic
@@ -40,6 +40,9 @@ class IntentSceneSimulator(source.build_simulator(source)):
         self.manual_override = False
         self.inference_result = {}
         self.inference_error = ""
+        self.standalone_replay = standalone_replay
+        self.strike_response_stage = ""
+        self.strike_capture_error = ""
         self.load_replay(rows, "observing", 0., False)
         replay = self.replay
         length = recognizer.config.window_length
@@ -83,7 +86,10 @@ class IntentSceneSimulator(source.build_simulator(source)):
                     self.replay["intent"] = intent
                     self.recognized_intent = intent
                     self.intent_confidence = self.inference_result["confidence"]
-                    if self.automatic_response:
+                    if self.automatic_response and self.standalone_replay and intent == "strike":
+                        self.strike_response_stage = "WAITING_FOR_GUARD"
+                        self.pending_action = "guard"
+                    elif self.automatic_response:
                         self.pending_action = RESPONSE_ACTIONS[intent]
                     self.phase = f"编队意图：{self.inference_result['intentName']}"
                 except (ValueError, RuntimeError) as error:
@@ -92,7 +98,20 @@ class IntentSceneSimulator(source.build_simulator(source)):
                     self.pending_action = None
                     self.phase = "意图识别未完成 · 保持护航"
             return
-        return super().step()
+        if self.paused:
+            return
+        if self.strike_response_stage == "GUARDING" and not self.escort_only:
+            # Check the positions after the previous step's scene safety corrections.
+            self.strike_capture_error = ""
+            if all(self.formation_ready(task.threat_id) for task in self.threats):
+                if self.start_GBCSSFLA_capture():
+                    self.strike_response_stage = "CAPTURING"
+                else:
+                    self.strike_capture_error = self.last_message
+        super().step()
+        if (self.strike_response_stage == "WAITING_FOR_GUARD"
+                and self.pending_action is None and not self.escort_only):
+            self.strike_response_stage = "GUARDING"
 
 
 class IntentEscortAdapter(CommandEscortAdapter):
@@ -122,7 +141,8 @@ class IntentEscortAdapter(CommandEscortAdapter):
 
     def configure_simulator(self):
         self.sim.configure_observation(self.recognizer, self.input_rows,
-                                       self.intent_settings.get("mode", "manual") == "automatic")
+                                       self.intent_settings.get("mode", "manual") == "automatic",
+                                       self.config.get("standaloneVirtualSimulation") is True)
 
     def _place_shore_encounter(self):
         # Keep the convoy origin and place the selected replay in scene water.
@@ -165,6 +185,8 @@ class IntentEscortAdapter(CommandEscortAdapter):
             super().execute_preset(preset_id, profile)
         if preset_id != 30:
             self.sim.pending_action = None
+            self.sim.strike_response_stage = ""
+            self.sim.strike_capture_error = ""
             if preset_id == 0 or self.sim.observation_status == "RECOGNIZED":
                 self.sim.manual_override = True
         if preset_id == 0 and self.sim.observation_status in {"WAITING", "OBSERVING"}:
@@ -179,6 +201,9 @@ class IntentEscortAdapter(CommandEscortAdapter):
         sim = self.sim
         length = self.recognizer.config.window_length
         result = sim.inference_result
+        strike_stage = sim.strike_response_stage
+        if strike_stage == "CAPTURING" and sim.capture_success:
+            strike_stage = "CAPTURE_COMPLETE"
         # The desktop replay internally uses escort_only to suppress tactical
         # action while awaiting recognition/operator input. Its generic
         # "manual withdrawal" phase would misdescribe this waiting state.
@@ -198,11 +223,20 @@ class IntentEscortAdapter(CommandEscortAdapter):
             "status": sim.observation_status, "observedFrames": sim.observed_frames,
             "windowLength": length, "progress": round(sim.observed_frames / length * 100),
             "targetCodes": ["THREAT-001", "THREAT-002"],
-            "responseAction": RESPONSE_ACTIONS.get(result.get("intent"), "")
-                if sim.automatic_response and not sim.manual_override else "manual",
+            "responseAction": (
+                "guard" if strike_stage in {"WAITING_FOR_GUARD", "GUARDING"}
+                else RESPONSE_ACTIONS.get(result.get("intent"), "")
+            ) if sim.automatic_response and not sim.manual_override else "manual",
             "operatorOverride": sim.manual_override,
             "pendingAction": sim.pending_action or "",
             "replayEnded": bool(sim.replay["ended"]),
             "error": sim.inference_error, **result,
         }
+        if strike_stage:
+            frame.metrics["enemyIntent"].update({
+                "responseStage": strike_stage,
+                "readyGuardCount": sum(sim.formation_ready(task.threat_id) for task in sim.threats)
+                    if strike_stage == "GUARDING" else 0,
+                "captureStartError": sim.strike_capture_error,
+            })
         return frame
