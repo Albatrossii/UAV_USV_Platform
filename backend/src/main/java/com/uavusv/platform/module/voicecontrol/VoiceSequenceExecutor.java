@@ -66,7 +66,7 @@ public class VoiceSequenceExecutor {
             fail(parent, "TIMED_OUT", "SEQUENCE_TIMEOUT");
             return;
         }
-        ObjectNode context = store.get("voice_runtime_context", parent.path("runtimeRef").asText());
+        ObjectNode context = runtimes.current(parent.path("runtimeRef").asText());
         if (context == null
                 || !parent.path("runtimeGeneration").equals(context.path("runtimeGeneration"))) {
             fail(parent, "INVALIDATED", "GENERATION_MISMATCH");

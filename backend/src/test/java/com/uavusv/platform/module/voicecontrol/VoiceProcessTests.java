@@ -17,6 +17,50 @@ import java.util.concurrent.locks.LockSupport;
 
 class VoiceProcessTests extends VoiceControlTests {
     @Test
+    void framePublicationAndOwnerCheckDoNotWaitForVoiceDatabaseLock() {
+        var bridge = new VoiceRuntimeBridge(r, app, worker, j);
+        String ref = ref();
+        String generation = gen();
+        long version = app.context(ref).path("contextVersion").asLong();
+        s.locked(() -> {
+            assertTimeoutPreemptively(Duration.ofSeconds(2), () -> {
+                try {
+                    login("alice");
+                    bridge.readFrames(c);
+                    worker.frame(ref, generation, j.read("""
+                            {"sequence":2,"agents":[{"deviceCode":"UAV-001"}]}
+                            """));
+                    worker.frame(ref, generation, j.read("""
+                            {"sequence":3,"agents":[{"deviceCode":"UAV-001","status":"HOLDING"},
+                            {"deviceCode":"USV-001"}]}
+                            """));
+                    login("bob");
+                    error("RESOURCE_NOT_FOUND", () -> bridge.readFrames(c));
+                } finally {
+                    clear();
+                }
+            });
+            assertEquals(1, s.get("voice_runtime_context", ref).path("latestFrameSequence").asInt());
+            return null;
+        });
+
+        var live = r.current(ref);
+        assertEquals(3, live.path("latestFrameSequence").asInt());
+        assertEquals("HOLDING", live.path("_deviceStates").path("UAV-001").path("motionState").asText());
+        assertEquals(version + 2, live.path("contextVersion").asLong());
+
+        r.persistFrames();
+        assertEquals(j.read(live.toString()), s.get("voice_runtime_context", ref));
+        worker.frame(ref, generation, j.object().put("sequence", 4));
+        worker.ended(ref, generation);
+        worker.frame(ref, generation, j.object().put("sequence", 5));
+        r.persistFrames();
+        var ended = s.get("voice_runtime_context", ref);
+        assertEquals(4, ended.path("latestFrameSequence").asInt());
+        assertEquals("LOST", ended.path("state").asText());
+    }
+
+    @Test
     void existingManagerNegotiatesPipesAndSerializesFourManualActions() throws Exception {
         alive.set(false);
         r.ended(ref(), gen());
@@ -42,6 +86,19 @@ class VoiceProcessTests extends VoiceControlTests {
             assertEquals(9001L, serialized.path("runId").asLong());
             assertNotNull(prepared.latestFrame());
             assertTrue(prepared.latestSequence() >= 1);
+            s.locked(() -> {
+                assertTimeoutPreemptively(Duration.ofSeconds(2), () -> {
+                    try {
+                        login("alice");
+                        assertFalse(manager.framesAfter(9001L, 0).isEmpty());
+                        login("bob");
+                        error("RESOURCE_NOT_FOUND", () -> manager.framesAfter(9001L, 0));
+                    } finally {
+                        clear();
+                    }
+                });
+                return null;
+            });
             var contexts = app.contexts();
             var run =
                     contexts.stream()

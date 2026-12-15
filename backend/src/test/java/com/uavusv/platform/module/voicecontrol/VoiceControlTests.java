@@ -104,6 +104,7 @@ class VoiceControlTests {
                 j.read(
                         "{\"sequence\":1,\"agents\":[{\"deviceCode\":\"USV-001\"},{\"deviceCode\":\"UAV-001\"}]}");
         r.frame(ref(), gen(), frame);
+        r.persistFrames();
         heartbeat("RUNNING", 3, 1);
         r.channel(ref()).sceneNanos = t.nanos();
     }

@@ -52,8 +52,13 @@ public class VoiceRuntimeBridge {
             throw VoiceFailure.conflict("RUNTIME_BUSY");
     }
 
-    public void read(ObjectNode context) {
-        if (context != null) registry.owner(context.path("runtimeRef").asText());
+    public void readFrames(ObjectNode context) {
+        if (context == null) return;
+        String username = registry.access.authenticatedUsername();
+        var channel = registry.channel(context.path("runtimeRef").asText());
+        if (channel == null || !channel.generation.equals(context.path("runtimeGeneration").asText())
+                || !username.equals(context.path("_frameOwnerUsername").asText()))
+            throw new VoiceFailure(404, "RESOURCE_NOT_FOUND");
     }
 
     public boolean v1(ObjectNode context) {
