@@ -10,6 +10,27 @@ const frame = (coordinateFrame: 'FLEET_LOCAL_ENU' | 'GLOBAL_ENU') => ({
     { code: 'THREAT-001', type: 'THREAT_TARGET', x: 5, y: 6, z: 0, heading: 270, visible: true }],
 } as AlgorithmRuntimeFrame)
 describe('original algorithm pose compatibility', () => {
+  it('carries the response camera cue through skipped frames without changing replay poses', () => {
+    const input = frame('GLOBAL_ENU')
+    const original = adaptVirtualAlgorithmFrame(input)
+    const recognized = { enabled: true, source: 'DATASET_REPLAY', status: 'RECOGNIZED' }
+    for (const enemyIntent of [
+      { ...recognized, status: 'OBSERVING', observedFrames: 32 },
+      { ...recognized, status: 'CANCELLED' },
+      { ...recognized, enabled: false },
+      { ...recognized, source: 'SENSOR' },
+    ]) {
+      input.metrics = { enemyIntent }
+      expect(adaptVirtualAlgorithmFrame(input)).toEqual(original)
+    }
+    input.metrics = { enemyIntent: recognized }
+    const response = adaptVirtualAlgorithmFrame(input)
+    expect(response).toEqual({ ...original, payload: { ...original.payload, responseOverview: true } })
+    input.sequence += 14
+    expect(adaptVirtualAlgorithmFrame(input, response.nextState).payload.responseOverview).toBe(true)
+    expect(adaptVirtualAlgorithmFrame(frame('GLOBAL_ENU')).payload.responseOverview).toBeUndefined()
+  })
+
   it('converts local ENU once and preserves run, frame and all target identities', () => {
     const input=frame('FLEET_LOCAL_ENU')
     const origin={ eastM: -360, northM: -285, upM: 0 }

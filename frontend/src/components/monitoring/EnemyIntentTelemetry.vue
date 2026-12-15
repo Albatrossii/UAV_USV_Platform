@@ -24,8 +24,10 @@ watch(targetView, view => {
   const sequence = renderedHistory.value.runId === view.runId ? renderedHistory.value.sequence + 1 : 1
   renderedHistory.value = appendEnemyTracks(renderedHistory.value, { ...view, sequence })
 }, { immediate: true, flush: 'sync' })
+const frameHistory = computed(() => props.trackHistory && props.trackHistory.runId === props.frame?.runId
+  ? props.trackHistory : history.value)
 const displayedHistory = computed(() => {
-  if (!targetView.value) return props.trackHistory ?? history.value
+  if (!targetView.value) return frameHistory.value
   const shared = props.renderedTrackHistory
   return shared?.runId === targetView.value.runId ? shared : renderedHistory.value
 })
@@ -145,7 +147,8 @@ const action = computed(() => {
 })
 const progress = computed(() => Math.min(100, Math.max(0, Number(result.value?.progress) || 0)))
 const protectedTarget = computed(() => (targetView.value?.targets ?? props.frame?.targets)
-  ?.find(t => t.type === 'ESCORT_TARGET' && t.visible !== false))
+  ?.find(t => t.type === 'ESCORT_TARGET' && t.visible !== false && Number.isFinite(t.x) && Number.isFinite(t.y)))
+
 const mapWidth = 276
 const mapHeight = 196
 const mapCenter = { x: 160, y: 112 }
@@ -234,7 +237,7 @@ const distance = (points: Array<{ x: number; y: number }>) => points.reduce((sum
         <g v-for="track in plottedTracks" :key="track.code" :style="{ color: trackColor(track.code) }">
           <g v-if="showTracks" clip-path="url(#enemy-track-viewport)">
             <polyline :points="path(track.points, track.target.z)" fill="none" stroke="currentColor" stroke-width="2" opacity=".7" :data-track="track.code" />
-            <polyline :points="path(track.points.slice(-20), track.target.z)" class="track-recent" fill="none" stroke="currentColor" stroke-width="3" />
+            <polyline v-if="cameraView" :points="path(track.points.slice(-20), track.target.z)" class="track-recent" fill="none" stroke="currentColor" stroke-width="3" />
             <circle v-if="track.start" :cx="track.start.x" :cy="track.start.y" r="2.5" fill="currentColor" opacity=".55" />
           </g>
           <g v-if="track.marker" :data-target-code="track.code" :transform="`translate(${track.marker.x},${track.marker.y})`">
@@ -244,7 +247,7 @@ const distance = (points: Array<{ x: number; y: number }>) => points.reduce((sum
               :text-anchor="track.marker.x > 235 ? 'end' : 'start'">{{ track.code }}</text>
           </g>
         </g>
-        <g v-if="protectedMarker" :transform="`translate(${protectedMarker.x},${protectedMarker.y})`">
+        <g v-if="protectedMarker" class="escort-marker" :transform="`translate(${protectedMarker.x},${protectedMarker.y})`">
           <circle r="4" fill="#65e5dc" />
           <text :x="protectedMarker.x > 255 ? -8 : 8" y="4" :text-anchor="protectedMarker.x > 255 ? 'end' : 'start'">护航目标</text>
         </g>

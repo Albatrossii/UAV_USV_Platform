@@ -43,7 +43,15 @@ export interface VirtualPoseBatchPayload {
   sampleTime: number
   vehicles: VirtualPoseInput[]
   targets: VirtualPoseInput[]
+  responseOverview?: boolean
   returnInfrastructure?: ReturnInfrastructure
+}
+
+// This cue belongs to the replay viewer. Repeating it with each matching
+// frame lets the renderer recover even if the first frame was coalesced.
+export function usesResponseOverview(frame: AlgorithmRuntimeFrame) {
+  const intent = frame.metrics?.enemyIntent as Record<string, unknown> | undefined
+  return intent?.enabled === true && intent.source === 'DATASET_REPLAY' && intent.status === 'RECOGNIZED'
 }
 
 export interface VirtualPoseState {
@@ -277,6 +285,7 @@ export function adaptVirtualAlgorithmFrame(
       sampleTime: frame.timestamp,
       vehicles,
       targets,
+      ...(usesResponseOverview(frame) ? { responseOverview: true } : {}),
       ...(returnInfrastructure ? { returnInfrastructure } : {}),
     },
     nextState,
