@@ -108,6 +108,7 @@ public class VoiceDispatcher {
                     else timeoutAndQuery(e.path("_id").asText(), ch);
                 }
             }
+            r.persistFrames();
         } catch (Exception e) {
             storageHealthy = false;
             log.warn(
@@ -125,7 +126,7 @@ public class VoiceDispatcher {
                             var e = s.get("voice_execution", id);
                             if (!"QUEUED".equals(e.path("state").asText())) return null;
                             createdAt[0] = e.path("createdAt").asText();
-                            var c = s.get("voice_runtime_context", e.path("runtimeRef").asText());
+                            var c = r.current(e.path("runtimeRef").asText());
                             try {
                                 if (!t.now()
                                         .isBefore(
@@ -137,9 +138,8 @@ public class VoiceDispatcher {
                                     throw VoiceFailure.conflict("GENERATION_MISMATCH");
                                 if (!VoiceCommandApplicationService.POLICY_VERSION.equals(
                                                 e.path("_plan").path("policyVersion").asText())
-                                        || !e.path("_plan")
-                                                .path("contextVersion")
-                                                .equals(c.path("contextVersion"))
+                                        || e.path("_plan").path("contextVersion").asLong(-1)
+                                                != c.path("contextVersion").asLong()
                                         || !e.path("_plan")
                                                 .path("stateVersion")
                                                 .equals(c.path("stateVersion")))
@@ -285,7 +285,7 @@ public class VoiceDispatcher {
     }
 
     public void frame(String ref, String gen, JsonNode frame) {
-        accept(new Pending(ref, gen, frame.deepCopy(), "FRAME", t.nanos(), t.stamp()));
+        r.frame(ref, gen, frame);
     }
 
     public void ended(String ref, String gen) {
@@ -309,10 +309,6 @@ public class VoiceDispatcher {
     }
 
     private void apply(Pending p) {
-        if (p.operation.equals("FRAME")) {
-            r.frame(p.ref, p.generation, p.event);
-            return;
-        }
         if (p.operation.equals("EXIT")) {
             r.ended(p.ref, p.generation);
             return;
@@ -454,7 +450,7 @@ public class VoiceDispatcher {
         ObjectNode request = s.locked(() -> {
             var e = s.get("voice_execution", id);
             if (e == null || !"QUEUED".equals(e.path("state").asText())) return null;
-            var c = s.get("voice_runtime_context", e.path("runtimeRef").asText());
+            var c = r.current(e.path("runtimeRef").asText());
             var plan = (ObjectNode) e.path("_plan");
             String target = plan.path("targetDeviceCode").asText();
             String commandType = plan.path("deviceCommandType").asText();
@@ -464,7 +460,7 @@ public class VoiceDispatcher {
                 if (!e.path("runtimeGeneration").equals(c.path("runtimeGeneration")))
                     throw VoiceFailure.conflict("GENERATION_MISMATCH");
                 if (!VoiceCommandApplicationService.POLICY_VERSION.equals(plan.path("policyVersion").asText())
-                        || !plan.path("contextVersion").equals(c.path("contextVersion"))
+                        || plan.path("contextVersion").asLong(-1) != c.path("contextVersion").asLong()
                         || plan.path("explicitDeviceCodes").size() != 1
                         || !target.equals(plan.path("explicitDeviceCodes").get(0).asText()))
                     throw VoiceFailure.conflict("CONTEXT_CHANGED");

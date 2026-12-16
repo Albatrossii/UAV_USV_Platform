@@ -52,6 +52,7 @@ import type { AlgorithmRuntimeFrame } from '@/types/mission'
 import type { UnityPresentationOutgoing, VoiceMockRuntimeHint, VoiceRuntimeState } from '@/types/voiceControl'
 import {
   adaptVirtualAlgorithmFrame,
+  usesResponseOverview,
   type EnuOrigin,
   type VirtualPoseStateMap,
 } from '@/utils/virtualAlgorithmFrameAdapter'
@@ -866,6 +867,12 @@ function finishSceneRecovery() {
 
 function restoreLatestPose() {
   if (latestPoseBatch) {
+    // Recovery snapshots from older builds have no camera cue.
+    const frame = currentAlgorithmFrame.value
+    if (frame && latestPoseBatch.responseOverview == null && frame.runId === latestPoseBatch.runId
+      && frame.sequence === latestPoseBatch.sequence && usesResponseOverview(frame)) {
+      latestPoseBatch = { ...latestPoseBatch, responseOverview: true }
+    }
     const targetCode = forwardScoutMetrics.value?.targetCode
     const alias = forwardScoutSceneTargetAlias.value
     if (alias && Array.isArray(latestPoseBatch.targets)) {
@@ -2320,7 +2327,7 @@ watch((): WorkspaceHeaderState => ({
                 <option v-for="deviceCode in cameraDeviceCodes" :key="deviceCode" :value="deviceCode">{{ deviceCode }}</option>
               </select>
               <button type="button" aria-label="跟随设备" :title="cameraTargetDevice ? `持续跟随 ${cameraTargetDevice}` : '等待场景中的无人机或无人艇就绪'" :class="{ active: cameraMode === 'device-follow' }" :aria-pressed="cameraMode === 'device-follow'" :disabled="!cameraTargetDevice || !cameraControlsReady" @click="followSelectedDevice"><Eye :size="15" /><span>跟随设备</span></button>
-              <button type="button" aria-label="全局视角" title="全局观察无人机与无人艇" :class="{ active: cameraMode === 'overview' }" :aria-pressed="cameraMode === 'overview'" :disabled="!cameraControlsReady" @click="setOverviewCamera"><Globe2 :size="15" /><span>全局视角</span></button>
+              <button type="button" aria-label="全局视角" title="自动跟随编队和活动节点，拖动或缩放后可点击恢复自动取景" :class="{ active: cameraMode === 'overview' }" :aria-pressed="cameraMode === 'overview'" :disabled="!cameraControlsReady" @click="setOverviewCamera"><Globe2 :size="15" /><span>全局视角</span></button>
               <small class="vf-camera-status" :class="{ error: cameraFeedback }" role="status" aria-live="polite">{{ cameraStatus }}</small>
             </div>
           </div>

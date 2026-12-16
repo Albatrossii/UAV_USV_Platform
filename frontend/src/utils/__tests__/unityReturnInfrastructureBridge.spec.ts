@@ -41,6 +41,15 @@ describe('deployed Unity return infrastructure bridge', () => {
     expect(payload).toEqual(original)
   })
 
+  it.each([true, false, undefined, 'true'])('passes only a boolean camera cue with the rendered frame (%s)', value => {
+    const bridge = hostBridge()
+    const payload = { runId: 7001, sequence: 32, responseOverview: value }
+    expect(bridge.dispatchToUnity({ type: 'applyPoseBatch', payload })).toBe(true)
+    const [, method, serialized] = bridge.SendMessage.mock.calls[0]!
+    expect(method).toBe('ApplyPoseBatch')
+    expect(JSON.parse(serialized)).toMatchObject({ runId: 7001, sequence: 32, responseOverview: value === true })
+  })
+
   it.each(['loadScenario', 'regenerateScenario', 'applyPoseBatch'])('sends %s infrastructure unchanged through the actual serialized PlatformBridge payload', type => {
     const bridge = hostBridge()
     const returnInfrastructure = infrastructure()

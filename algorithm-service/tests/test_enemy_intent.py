@@ -236,13 +236,17 @@ def test_model_mode_does_not_silently_accept_single_enemy():
         })
 
 
-@pytest.mark.parametrize("scenario", ["random", *model_source.DOUBLE_CLASSES])
-def test_standalone_replay_starts_all_targets_in_certified_water(scenario, recognizer):
-    config = shore_config(
+def standalone_replay_config(scenario):
+    return shore_config(
         escortStartAtBerth=True, standaloneVirtualSimulation=True,
         algorithmCommandProfile="escort-20261027", threatCount=2, previewEnabled=True,
         enemyIntent={"enabled": True, "mode": "manual", "scenario": scenario},
     )
+
+
+@pytest.mark.parametrize("scenario", ["random", *model_source.DOUBLE_CLASSES])
+def test_standalone_replay_starts_all_targets_in_certified_water(scenario, recognizer):
+    config = standalone_replay_config(scenario)
     adapter = build_adapter("ESCORT_GUARD", 1, config)
     frame = adapter.step()
     water = NativeReturnPlanner(config)
@@ -254,6 +258,97 @@ def test_standalone_replay_starts_all_targets_in_certified_water(scenario, recog
     session_id, original = recognizer.select_session(scenario, config["seed"])
     assert adapter.base.session_id == session_id
     assert adapter.base.input_rows.equals(original)
+
+
+@pytest.mark.parametrize("scenario", model_source.DOUBLE_CLASSES)
+def test_standalone_replay_moves_both_boats_through_observation(scenario):
+    config = standalone_replay_config(scenario)
+    adapter = build_adapter("ESCORT_GUARD", 1, config)
+    sim = adapter.base.sim
+    water = NativeReturnPlanner(config)
+    max_step = sim.dt * sim.enemy_approach_speed * adapter.base.scale
+
+    def boats(frame):
+        return {t.code: (t.x, t.y) for t in frame.targets if t.type == "THREAT_TARGET" and t.visible}
+
+    initial = previous = boats(adapter.step())
+    assert len(initial) == 2
+    start_escort_for_run(adapter, "START")
+    adapter.set_mission_active(True)
+    seen = set()
+    for _ in range(2500):
+        frame = adapter.step()
+        info = frame.metrics["enemyIntent"]
+        current = boats(frame)
+        if info["status"] == "WAITING":
+            assert current == initial
+            continue
+        assert current.keys() == initial.keys()
+        for code, point in current.items():
+            assert 1e-6 < math.dist(previous[code], point) <= max_step + 1e-6
+            assert water.route_clear(previous[code], point)
+        previous = current
+        if info["observedFrames"] == 16 and 16 not in seen:
+            adapter.set_mission_active(False)
+            assert boats(adapter.step()) == current
+            adapter.set_mission_active(True)
+        seen.add(info["observedFrames"])
+        if info["status"] == "RECOGNIZED":
+            break
+    assert seen == set(range(1, 33))
+    assert info["status"] == "RECOGNIZED"
+    # Sub-metre drift over the entire window is invisible in the fleet overview.
+    assert all(math.dist(initial[code], current[code]) > 10 for code in initial)
+    after = boats(adapter.step())
+    for code, point in current.items():
+        assert 0 < math.dist(point, after[code]) <= max_step + 1e-6
+
+
+@pytest.mark.parametrize("scenario", ["strike", "random"])
+def test_strike_replay_bows_and_tracks_face_the_escort(scenario, recognizer):
+    config = standalone_replay_config(scenario)
+    if scenario == "random":
+        # Select the same clip through rotation without naming a preset.
+        config.pop("seed", None)
+        sid, _ = recognizer.select_session("strike")
+        config["enemyIntent"]["excludedSessionIds"] = [
+            s for s in model_source.ORIGINAL_SPLIT["test"] if s != sid
+        ]
+    adapter = build_adapter("ESCORT_GUARD", 1, config)
+    sim = adapter.base.sim
+    first = adapter.step()
+    start_escort_for_run(adapter, "START")
+    adapter.set_mission_active(True)
+    directions, first_distance, distances = {}, {}, {}
+    previous = {t.code: (t.x, t.y) for t in first.targets}
+    max_step = sim.dt * sim.enemy_approach_speed * adapter.base.scale
+    for _ in range(3500):
+        frame = adapter.step()
+        info = frame.metrics["enemyIntent"]
+        if info["status"] == "WAITING":
+            continue
+        escort = next(t for t in frame.targets if t.type == "ESCORT_TARGET")
+        for boat in (t for t in frame.targets if t.type == "THREAT_TARGET"):
+            assert math.dist(previous[boat.code], (boat.x, boat.y)) <= max_step + 1e-6
+            previous[boat.code] = (boat.x, boat.y)
+            if info["status"] == "OBSERVING" and scenario == "random":
+                assert "intent" not in info
+                continue
+            dx, dy = escort.x - boat.x, escort.y - boat.y
+            distance = math.hypot(dx, dy)
+            direction = (dx / distance, dy / distance)
+            bow = math.radians(boat.heading)
+            assert (math.cos(bow), math.sin(bow)) == pytest.approx(direction, abs=1e-6)
+            directions.setdefault(boat.code, direction)
+            first_distance.setdefault(boat.code, distance)
+            assert direction == pytest.approx(directions[boat.code], abs=1e-5)
+            assert distance <= distances.get(boat.code, distance) + 1e-6
+            distances[boat.code] = distance
+        if info["replayEnded"]:
+            break
+    assert info["intent"] == "strike" and info["replayEnded"]
+    assert len(directions) == 2
+    assert all(distances[code] < first_distance[code] for code in directions)
 
 
 @pytest.mark.parametrize("algorithm,profile", [("GB_SFLA_CS", "escort-20261027"),
@@ -276,3 +371,78 @@ def test_auto_strike_completes_both_targets_without_polluting_runner_stdout(caps
     assert all(t.state == "captured" for t in adapter.base.sim.threats)
     assert frame.metrics["hullClearanceSatisfied"]
     assert capsys.readouterr().out == ""
+
+
+def test_standalone_strike_guards_before_capturing_both_targets(capsys, monkeypatch):
+    config = shore_config(
+        escortStartAtBerth=True, standaloneVirtualSimulation=True,
+        algorithmCommandProfile="escort-20261027", threatCount=2, previewEnabled=True,
+        enemyIntent={"enabled": True, "mode": "automatic", "scenario": "strike"},
+    )
+    adapter = build_adapter("ESCORT_GUARD", 1, config)
+    sim = adapter.base.sim
+    start_capture = sim.start_GBCSSFLA_capture
+    capture_attempts = []
+
+    def check_guard_before_capture():
+        assert sim.strike_response_stage == "GUARDING"
+        assert all(sim.formation_ready(task.threat_id) for task in sim.threats)
+        capture_attempts.append(True)
+        return start_capture()
+
+    monkeypatch.setattr(sim, "start_GBCSSFLA_capture", check_guard_before_capture)
+    adapter.step()
+    start_escort_for_run(adapter, "START")
+    adapter.set_mission_active(True)
+    stages = []
+    saw_two_detected_before_ready = False
+    for _ in range(2500):
+        frame = adapter.step()
+        info = frame.metrics["enemyIntent"]
+        stage = info.get("responseStage")
+        if stage and (not stages or stages[-1] != stage):
+            stages.append(stage)
+            if stage == "GUARDING":
+                assert len(sim.detected_threats) == 1
+                assert frame.metrics["algorithmMode"] == "GUARD"
+                elapsed = sim.replay["elapsed"]
+                adapter.set_mission_active(False)
+                paused = adapter.step().metrics["enemyIntent"]
+                assert paused["responseStage"] == "GUARDING"
+                assert sim.replay["elapsed"] == elapsed
+                adapter.set_mission_active(True)
+            elif stage == "CAPTURING":
+                assert frame.metrics["algorithmMode"] == "CAPTURE"
+        if stage == "GUARDING":
+            assert not sim.GBCSSFLA_active
+            if len(sim.detected_threats) == 2 and info["readyGuardCount"] < 2:
+                saw_two_detected_before_ready = True
+        if frame.metrics["captureComplete"]:
+            break
+
+    assert saw_two_detected_before_ready
+    assert stages == ["WAITING_FOR_GUARD", "GUARDING", "CAPTURING", "CAPTURE_COMPLETE"]
+    assert len(capture_attempts) == 1
+    assert frame.metrics["captureComplete"]
+    assert capsys.readouterr().out == ""
+
+
+def test_manual_withdrawal_cancels_staged_capture():
+    adapter = make("automatic")
+    sim = adapter.base.sim
+    sim.inference_result = adapter.base.recognizer.classify_window(adapter.base.input_rows)
+    sim.observation_status = "RECOGNIZED"
+    sim.strike_response_stage = "GUARDING"
+    sim.startup_state = "active"
+    sim.escort_only = False
+    for task in sim.threats:
+        task.state = "detected"
+    adapter.set_mission_active(True)
+
+    adapter.execute_preset(0, "escort-20261027", "manual-withdrawal")
+    frame = adapter.step()
+    info = frame.metrics["enemyIntent"]
+    assert info["operatorOverride"]
+    assert "responseStage" not in info
+    assert info["responseAction"] == "manual"
+    assert not sim.GBCSSFLA_active

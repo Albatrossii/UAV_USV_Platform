@@ -453,7 +453,7 @@ public class VoiceCommandApplicationService {
             }
         }
         var v = RuntimeContextRegistry.publicView(e);
-        var c = s.get("voice_runtime_context", e.path("runtimeRef").asText());
+        var c = r.current(e.path("runtimeRef").asText());
         if (v.has("presetExecution") && c != null) {
             var actual = c.path("_presetCommands").path(e.path("commandId").asText());
             if (actual.isObject() && e.path("runtimeGeneration").equals(c.path("runtimeGeneration")))

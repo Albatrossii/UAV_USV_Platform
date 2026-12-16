@@ -84,4 +84,25 @@ describe('EnemyIntentPanel', () => {
     expect(wrapper.findAll('.completed')[2]?.text()).toBe('✓模型判别')
     expect(wrapper.get('[aria-current="step"]').text()).toContain('策略响应')
   })
+
+  it('shows the successive guard and capture stages of automatic strike response', async () => {
+    const enemyIntent = {
+      enabled: true, status: 'RECOGNIZED', intentName: '打击', confidence: .49,
+      mode: 'automatic', responseAction: 'guard',
+    }
+    const wrapper = mount(EnemyIntentPanel, { props: {
+      modelValue: { enabled: true, mode: 'automatic', scenario: 'strike' },
+      metrics: { enemyIntent: { ...enemyIntent, responseStage: 'WAITING_FOR_GUARD' } },
+    } })
+    const status = () => wrapper.get('[role="status"]').text()
+    expect(status()).toContain('等待感知后开始守卫')
+    await wrapper.setProps({
+      metrics: { enemyIntent: { ...enemyIntent, responseStage: 'GUARDING', readyGuardCount: 1 } },
+    })
+    expect(status()).toContain('守卫就位 1/2')
+    await wrapper.setProps({
+      metrics: { enemyIntent: { ...enemyIntent, responseStage: 'CAPTURING', responseAction: 'capture' } },
+    })
+    expect(status()).toContain('协同围捕中')
+  })
 })

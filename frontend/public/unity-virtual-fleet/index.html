@@ -337,6 +337,7 @@
           returnInfrastructure: source.returnInfrastructure || null,
           runId: finiteNumber(source.runId || runId, 0),
           sequence: finiteNumber(source.sequence, 0),
+          responseOverview: source.responseOverview === true,
           sampleTime: finiteNumber(
             source.sampleTime || source.timestamp,
             Date.now(),

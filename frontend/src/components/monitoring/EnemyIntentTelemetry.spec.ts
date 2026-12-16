@@ -13,6 +13,19 @@ function frame(sequence = 1, runId = 1): AlgorithmRuntimeFrame {
     ], metrics: { simulationPlaybackRate: 2, enemyIntent: { enabled: true, status: 'OBSERVING', progress: 50, observedFrames: 16, windowLength: 32 } },
     route: [], obstacles: [], terminalStatus: null }
 }
+function replayFrame(sequence: number, runId = 1, scenario = 'strike') {
+  const sample = frame(sequence, runId)
+  const x = sequence * 3, y = -sequence * 2
+  sample.targets.push({ code: 'PROTECTED-001', type: 'ESCORT_TARGET', x, y, z: 0, heading: 0, visible: true })
+  Object.assign(sample.targets[0]!, { x: x + 100 - sequence, y })
+  Object.assign(sample.targets[1]!, { x, y: y - 200 + sequence })
+  sample.metrics.enemyIntent = {
+    enabled: true, source: 'DATASET_REPLAY', scenario, observedFrames: Math.min(sequence, 32), windowLength: 32,
+    ...(!sequence ? { status: 'WAITING' } : sequence < 32 ? { status: 'OBSERVING' }
+      : { status: 'RECOGNIZED', intent: 'strike', intentName: '打击', confidence: .9 }),
+  }
+  return sample
+}
 afterEach(() => vi.useRealTimers())
 describe('enemy intent presentation', () => {
   it('moves the window inside its parent and supports resetting its position', async () => {
@@ -63,7 +76,7 @@ describe('enemy intent presentation', () => {
   })
   it('bounds history during long demos and preserves measured probabilities', () => {
     let history = emptyEnemyTracks()
-    for (let i = 0; i < 1250; i++) history = appendEnemyTracks(history, frame(i))
+    for (let i = 0; i < 1250; i++) history = appendEnemyTracks(history, replayFrame(i))
     expect(history.tracks[0]?.points).toHaveLength(1200)
     expect(intentProbabilities({ strike: .49, surveillance: .47, tracking: NaN })[0]).toEqual({ code: 'strike', name: '打击', value: .49 })
   })
@@ -110,6 +123,64 @@ describe('enemy intent presentation', () => {
     expect(x1 - x2).toBeCloseTo(y2 - y1)
     expect(marker('THREAT-001').text()).toBe('THREAT-001')
     expect(marker('THREAT-002').text()).toBe('THREAT-002')
+    wrapper.unmount()
+  })
+
+  it.each(['strike', 'random'])('uses north-up replay positions throughout %s without guide lines', async scenario => {
+    const wrapper = mount(EnemyIntentTelemetry, {
+      props: { frame: replayFrame(0, 1, scenario), missionState: 'RUNNING', topDown: true, docked: true },
+    })
+    const xy = (selector: string) => wrapper.get(selector).attributes('transform')!
+      .slice(10, -1).split(',').map(Number) as [number, number]
+    const escort = () => xy('.escort-marker')
+    const start = escort()
+    for (const step of [0, 12, 31, 32, 33, 50]) {
+      const sample = replayFrame(step, 1, scenario)
+      if (step % 2) sample.targets.reverse()
+      await wrapper.setProps({ frame: sample })
+      expect(wrapper.text()).toContain('北 ↑ · 俯视')
+      expect(wrapper.text()).not.toContain('虚线')
+      expect(wrapper.find('svg line, svg [stroke-dasharray], .track-views').exists()).toBe(false)
+      const [cx, cy] = escort()
+      const [eastX, eastY] = xy('[data-target-code="THREAT-001"]')
+      const [southX, southY] = xy('[data-target-code="THREAT-002"]')
+      expect(eastY).toBeCloseTo(cy)
+      expect(southX).toBeCloseTo(cx)
+      expect(eastX).toBeGreaterThan(cx)
+      expect(southY).toBeGreaterThan(cy)
+      expect((eastX - cx) / (100 - step)).toBeCloseTo((southY - cy) / (200 - step))
+      const points = wrapper.get('polyline[data-track="THREAT-001"]').attributes('points')!
+      expect(points.split(' ').pop()).toBe(`${eastX.toFixed(1)},${eastY.toFixed(1)}`)
+      expect(wrapper.get('[data-target-code="THREAT-001"] path').attributes('transform')).toBe('rotate(70)')
+    }
+    expect(escort()).not.toEqual(start)
+    await wrapper.get('.track-tools button').trigger('click')
+    expect(wrapper.find('[data-track]').exists()).toBe(false)
+    expect(wrapper.findAll('[data-target-code]')).toHaveLength(2)
+    expect(wrapper.find('.escort-marker').exists()).toBe(true)
+    wrapper.unmount()
+  })
+
+  it('uses positions from the same replay for all markers and discards old trails on reset', async () => {
+    const sample = replayFrame(32)
+    const view = readUnityTargetView({
+      runId: 1, sequence: 32, sample: 1, aspect: 2,
+      projection: [.01, 0, 0, 0, 0, 0, .01, 0, 0, 0, 0, 0, 0, 0, 0, 1],
+      targets: sample.targets.map(t => ({ ...t, x: -t.x, y: -t.y })),
+    })!
+    const wrapper = mount(EnemyIntentTelemetry, {
+      props: { frame: sample, missionState: 'RUNNING', topDown: true, targetView: view },
+    })
+    const east = (selector: string) => Number(wrapper.get(selector).attributes('transform')!.slice(10).split(',')[0])
+    expect(east('[data-target-code="THREAT-001"]')).toBeLessThan(east('.escort-marker'))
+    await wrapper.setProps({ frame: replayFrame(0, 2) })
+    expect(east('[data-target-code="THREAT-001"]')).toBeGreaterThan(east('.escort-marker'))
+    expect(wrapper.get('polyline[data-track="THREAT-001"]').attributes('points')!.split(' ')).toHaveLength(1)
+    const missing = replayFrame(1, 2)
+    missing.targets.pop()
+    await wrapper.setProps({ frame: missing })
+    expect(wrapper.find('.escort-marker').exists()).toBe(false)
+    expect(wrapper.findAll('polyline[data-track]')).toHaveLength(2)
     wrapper.unmount()
   })
 

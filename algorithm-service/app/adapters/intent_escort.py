@@ -1,10 +1,10 @@
 """Headless bridge for the supplied GBCSSFLA + pair-intent replay demo.
 
-The supplied simulator/model remain unchanged. Only observation scheduling,
-protocol compatibility and frame metadata live here. This is a dataset replay,
-not a live-sensor classifier or the voice-intent service.
+The supplied simulator and model remain unchanged. This adapter schedules
+observations and prepares animation keyframes for the dataset replay.
 """
 from contextlib import redirect_stdout
+import math
 import sys
 
 import numpy as np
@@ -31,7 +31,7 @@ class IntentSceneSimulator(source.build_simulator(source)):
             return False
         return super()._update_GBCSSFLA_capture_state(*args, **kwargs)
 
-    def configure_observation(self, recognizer, rows, automatic, imported=False):
+    def configure_observation(self, recognizer, rows, automatic, standalone_replay, imported=False):
         self.recognizer = recognizer
         self.input_rows = rows
         self.automatic_response = automatic
@@ -41,6 +41,9 @@ class IntentSceneSimulator(source.build_simulator(source)):
         self.manual_override = False
         self.inference_result = {}
         self.inference_error = ""
+        self.standalone_replay = standalone_replay
+        self.strike_response_stage = ""
+        self.strike_capture_error = ""
         self.load_replay(rows, "observing", 0., False)
         replay = self.replay
         length = recognizer.config.window_length
@@ -52,9 +55,21 @@ class IntentSceneSimulator(source.build_simulator(source)):
             replay["enemy"], replay["own"], replay["time"] = enemy.copy(), own.copy(), times
         else:
             offset = replay["enemy"][0] - enemy[0]
+            # Interpolate the display track in simulation time. The recognizer
+            # continues to read the original samples from input_rows.
             observed = enemy[:length] + offset[None, :, :]
             bridge = max(float(np.linalg.norm(offset, axis=1).max())
                          / self.enemy_approach_speed, self.dt)
+            if standalone_replay:
+                # Some recordings open with long holds. Spread the existing entry
+                # translation across the observation window and the remaining bridge.
+                # Reserve time for the faster boat's recorded motion each interval
+                # so the shared translation preserves spacing and the speed limit.
+                distances = np.linalg.norm(np.diff(observed, axis=0), axis=2)
+                reserved = distances.max(axis=1) / self.enemy_approach_speed
+                spare = np.maximum(0., np.diff(times[:length]) - reserved)
+                progress = np.cumsum(spare) / (bridge + spare.sum())
+                observed[1:] -= progress[:, None, None] * offset
             replay["enemy"] = np.concatenate([observed, enemy[length - 1:]])
             replay["own"] = np.concatenate([own[:length], own[length - 1:]])
             replay["time"] = np.r_[times[:length], times[length - 1:] + bridge]
@@ -68,9 +83,9 @@ class IntentSceneSimulator(source.build_simulator(source)):
             self.escort_only = True
             self.observation_status = "OBSERVING"
             self.frame += 1
-            # Stop at the next observed sample so that even short input intervals
-            # cannot advance the playback and counter by several samples in one step.
-            self.replay["elapsed"] = min(float(self.observation_times[self.observed_frames]),
+            # Imported samples advance one at a time. Presets use the continuous replay clock.
+            limit = self.observed_frames if self.imported_replay else -1
+            self.replay["elapsed"] = min(float(self.observation_times[limit]),
                                          self.replay["elapsed"] + self.dt)
             for task in self.threats:
                 self._move_enemy(task)
@@ -88,7 +103,10 @@ class IntentSceneSimulator(source.build_simulator(source)):
                         self.replay["intent"] = intent
                         self.recognized_intent = intent
                     self.intent_confidence = self.inference_result["confidence"]
-                    if self.automatic_response:
+                    if self.automatic_response and self.standalone_replay and intent == "strike":
+                        self.strike_response_stage = "WAITING_FOR_GUARD"
+                        self.pending_action = "guard"
+                    elif self.automatic_response:
                         self.pending_action = RESPONSE_ACTIONS[intent]
                     self.phase = f"编队意图：{self.inference_result['intentName']}"
                 except (ValueError, RuntimeError) as error:
@@ -97,7 +115,20 @@ class IntentSceneSimulator(source.build_simulator(source)):
                     self.pending_action = None
                     self.phase = "意图识别未完成 · 保持护航"
             return
-        return super().step()
+        if self.paused:
+            return
+        if self.strike_response_stage == "GUARDING" and not self.escort_only:
+            # Check the positions after the previous step's scene safety corrections.
+            self.strike_capture_error = ""
+            if all(self.formation_ready(task.threat_id) for task in self.threats):
+                if self.start_GBCSSFLA_capture():
+                    self.strike_response_stage = "CAPTURING"
+                else:
+                    self.strike_capture_error = self.last_message
+        super().step()
+        if (self.strike_response_stage == "WAITING_FOR_GUARD"
+                and self.pending_action is None and not self.escort_only):
+            self.strike_response_stage = "GUARDING"
 
 
 class IntentEscortAdapter(CommandEscortAdapter):
@@ -135,7 +166,37 @@ class IntentEscortAdapter(CommandEscortAdapter):
     def configure_simulator(self):
         imported = self.imported_file_name is not None
         automatic = not imported and self.intent_settings.get("mode", "manual") == "automatic"
-        self.sim.configure_observation(self.recognizer, self.input_rows, automatic, imported=imported)
+        self.sim.configure_observation(self.recognizer, self.input_rows, automatic,
+                                       not imported and self.config.get("standaloneVirtualSimulation") is True,
+                                       imported=imported)
+        self._strike_preset = self.sim.standalone_replay and self.intent_settings.get("scenario") == "strike"
+        if self._strike_preset:
+            self.sim.replay["enemy"] = self._strike_keyframes(0)
+
+    def _strike_keyframes(self, start):
+        """Stage the two models in the recorded escort's local animation space."""
+        replay = self.sim.replay
+        window = self.recognizer.config.window_length
+        times, own = replay["time"], replay["own"]
+        boats = replay["enemy"].copy()
+        # Keep the clip's distances at the observation, transition and end
+        # keys. Each boat has its own axis instead of a shared sideways slide.
+        keys = sorted({start, window - 1, window, len(times) - 1})
+        offsets = boats[keys] - own[keys, None, :]
+        radii = np.linalg.norm(offsets, axis=2)
+        for i, radius in enumerate(radii[0]):
+            if radius < 1e-8:
+                continue
+            scale = np.interp(times[start + 1:], times[keys], radii[:, i] / radius)
+            boats[start + 1:, i] = own[start + 1:] + scale[:, None] * offsets[0, i]
+        return boats
+
+    def _tracks_in_water(self, water, tracks):
+        for track in tracks:
+            points = ((track - self.native_origin[:2]) * self.scale + self.scene_origin[:2]).tolist()
+            if not all(water.route_clear(a, b) for a, b in zip(points, points[1:])):
+                return False
+        return True
 
     def _place_shore_encounter(self):
         # Keep the convoy origin and place the selected replay in scene water.
@@ -156,15 +217,13 @@ class IntentEscortAdapter(CommandEscortAdapter):
             theta = np.deg2rad(angle)
             c, s = np.cos(theta), np.sin(theta)
             rotation = np.array([[c, -s], [s, c]])
-            enemy = (replay["enemy"] - center) @ rotation.T
-            own = (replay["own"] - center) @ rotation.T
+            enemy = (replay["enemy"] - center) @ rotation.T + center
+            own = (replay["own"] - center) @ rotation.T + center
             tracks = [*enemy.transpose(1, 0, 2), own]
-            scene_tracks = [(track * self.scale + self.scene_origin[:2]).tolist() for track in tracks]
-            if not all(water.route_clear(start, end) for track in scene_tracks
-                       for start, end in zip(track, track[1:])):
+            if not self._tracks_in_water(water, tracks):
                 continue
-            replay["enemy"] = enemy + center
-            replay["own"] = own + center
+            replay["enemy"] = enemy
+            replay["own"] = own
             return
         raise ValueError("所选意图回放轨迹无法放入已验证水域，请选择其他演示轨迹")
 
@@ -178,21 +237,53 @@ class IntentEscortAdapter(CommandEscortAdapter):
             super().execute_preset(preset_id, profile)
         if preset_id != 30:
             self.sim.pending_action = None
+            self.sim.strike_response_stage = ""
+            self.sim.strike_capture_error = ""
             if preset_id == 0 or self.sim.observation_status == "RECOGNIZED":
                 self.sim.manual_override = True
         if preset_id == 0 and self.sim.observation_status in {"WAITING", "OBSERVING"}:
             self.sim.observation_status = "CANCELLED"
             self.sim.pending_action = None
 
+    def _present_strike_replay(self, frame, was_observing):
+        sim = self.sim
+        if not sim.standalone_replay:
+            return
+        recognized = sim.observation_status == "RECOGNIZED" and sim.inference_result.get("intent") == "strike"
+        if not recognized and not (self._strike_preset and sim.observation_status in {"WAITING", "OBSERVING"}):
+            return
+        if recognized and was_observing and not self._strike_preset:
+            # Random clips keep their original first window. Only animate the
+            # remaining keys once a result is available, without moving the join.
+            join = self.recognizer.config.window_length - 1
+            boats = self._strike_keyframes(join)
+            if not self.berth_layout or self._tracks_in_water(
+                    NativeReturnPlanner(self.config), boats[join:].transpose(1, 0, 2)):
+                sim.replay["enemy"] = boats
+        # Unity and the inset map share these display headings. Use the
+        # final frame positions so the bow stays aligned even when held.
+        escort = next(t for t in frame.targets if t.type == "ESCORT_TARGET")
+        for boat in frame.targets:
+            if boat.type != "THREAT_TARGET":
+                continue
+            dx, dy = escort.x - boat.x, escort.y - boat.y
+            if math.hypot(dx, dy) > 1e-8:
+                boat.heading = math.degrees(math.atan2(dy, dx)) % 360
+
     def step(self):
+        was_observing = self.sim.observation_status == "OBSERVING"
         # The supplied desktop simulator prints capture diagnostics. stdout
         # belongs exclusively to the runner's JSON protocol.
         with redirect_stdout(sys.stderr):
             frame = super().step()
+        self._present_strike_replay(frame, was_observing)
         sim = self.sim
         length = self.recognizer.config.window_length
         result = sim.inference_result
         imported = self.imported_file_name is not None
+        strike_stage = sim.strike_response_stage
+        if strike_stage == "CAPTURING" and sim.capture_success:
+            strike_stage = "CAPTURE_COMPLETE"
         # The desktop replay internally uses escort_only to suppress tactical
         # action while awaiting recognition/operator input. Its generic
         # "manual withdrawal" phase would misdescribe this waiting state.
@@ -215,11 +306,20 @@ class IntentEscortAdapter(CommandEscortAdapter):
             "status": sim.observation_status, "observedFrames": sim.observed_frames,
             "windowLength": length, "progress": round(sim.observed_frames / length * 100),
             "targetCodes": ["THREAT-001", "THREAT-002"],
-            "responseAction": RESPONSE_ACTIONS.get(result.get("intent"), "")
-                if sim.automatic_response and not sim.manual_override else "" if imported else "manual",
+            "responseAction": (
+                "guard" if strike_stage in {"WAITING_FOR_GUARD", "GUARDING"}
+                else RESPONSE_ACTIONS.get(result.get("intent"), "")
+            ) if sim.automatic_response and not sim.manual_override else "" if imported else "manual",
             "operatorOverride": sim.manual_override,
             "pendingAction": sim.pending_action or "",
             "replayEnded": bool(sim.replay["ended"]),
             "error": sim.inference_error, **result,
         }
+        if strike_stage:
+            frame.metrics["enemyIntent"].update({
+                "responseStage": strike_stage,
+                "readyGuardCount": sum(sim.formation_ready(task.threat_id) for task in sim.threats)
+                    if strike_stage == "GUARDING" else 0,
+                "captureStartError": sim.strike_capture_error,
+            })
         return frame
