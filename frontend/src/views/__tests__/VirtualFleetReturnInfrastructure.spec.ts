@@ -297,7 +297,7 @@ describe('VirtualFleetConfigView return infrastructure payloads', () => {
       const preview = escortBerthPreview(runId, local)
       preview.metrics.enemyIntent = {
         enabled: true, source: confirmedSource, status: 'WAITING', observedFrames: 0, windowLength: 32,
-        ...(confirmedSource === 'IMPORTED_REPLAY' ? { fileName } : {}),
+        ...(confirmedSource === 'IMPORTED_REPLAY' ? { fileName, mode: 'automatic' } : {}),
       }
       return [preview]
     })
@@ -330,16 +330,21 @@ describe('VirtualFleetConfigView return infrastructure payloads', () => {
     expect(wrapper.get('.vf-scene-status').text()).toContain(`算法未加载所选外部轨迹「${fileName}」`)
     expect(postToUnity.mock.calls.some(([type]) => type === 'loadScenario')).toBe(false)
 
+    const mode = wrapper.get('[aria-label="意图识别处置方式"]')
+    await mode.setValue('automatic')
     confirmedSource = 'IMPORTED_REPLAY'
     vi.setSystemTime(Date.now() + 1000)
     await setup.generateScenario()
     expect(prepareAlgorithmRun).toHaveBeenLastCalledWith(setup.state.runId, 'ESCORT_GUARD', expect.objectContaining({
-      enemyIntent: expect.objectContaining({ importedTrajectory: { fileName, frames } }),
+      enemyIntent: expect.objectContaining({ mode: 'automatic', importedTrajectory: { fileName, frames } }),
     }))
     sceneReady(setup.state.runId)
     await flushPromises()
     expect(wrapper.get('.trajectory-application').text()).toBe('当前场景已应用此轨迹。')
     expect(setup.currentAlgorithmFrame?.metrics.enemyIntent).toMatchObject({ source: 'IMPORTED_REPLAY', fileName })
+    await mode.setValue('manual')
+    expect(start.element.disabled).toBe(true)
+    await mode.setValue('automatic')
     expect(start.element.disabled).toBe(false)
     await start.trigger('click')
     await flushPromises()

@@ -74,11 +74,12 @@ def imported_trajectory():
     return {"fileName": sample.name, "frames": frames}
 
 
-def test_imported_replay_waits_for_formation_and_classifies_the_moving_window(imported_trajectory):
+@pytest.mark.parametrize("mode", ["manual", "automatic"])
+def test_imported_replay_waits_for_formation_and_classifies_the_moving_window(imported_trajectory, mode):
     config = shore_config(
         escortStartAtBerth=True, standaloneVirtualSimulation=True,
         algorithmCommandProfile="escort-20261027", threatCount=2, previewEnabled=True,
-        enemyIntent={"enabled": True, "mode": "automatic", "importedTrajectory": imported_trajectory},
+        enemyIntent={"enabled": True, "mode": mode, "importedTrajectory": imported_trajectory},
     )
     adapter = build_adapter("ESCORT_GUARD", 1, config)
     sim = adapter.base.sim
@@ -124,7 +125,12 @@ def test_imported_replay_waits_for_formation_and_classifies_the_moving_window(im
     assert info["status"] == "RECOGNIZED"
     assert info["observedFrames"] == 32
     assert info["source"] == "IMPORTED_REPLAY"
-    assert not info["pendingAction"]
+    assert info["mode"] == mode
+    if mode == "manual":
+        assert info["responseAction"] == "manual"
+        assert not info["pendingAction"]
+    else:
+        assert info["responseAction"] == info["pendingAction"] != ""
     assert info["intent"] == adapter.base.recognizer.classify_window(adapter.base.input_rows)["intent"]
     assert info["replayedFrames"] == 32
     assert not info["replayEnded"]
@@ -148,8 +154,7 @@ def test_import_rejects_missing_reference_or_an_incomplete_window(recognizer, im
         recognizer.import_frames(imported_trajectory)
 
 
-@pytest.mark.parametrize("scenario", ["tracking", "strike"])
-def test_imported_replay_initial_hulls_clear_shore_and_preview_boats(scenario, recognizer):
+def recorded_trajectory(scenario, recognizer):
     _, rows = recognizer.select_session(scenario)
     first, second = [boat.sort_values("frame_index").itertuples(index=False)
                      for _, boat in rows.groupby("usv_id", sort=True)]
@@ -158,11 +163,16 @@ def test_imported_replay_initial_hulls_clear_shore_and_preview_boats(scenario, r
         "boat_2_x": b.pos_x, "boat_2_y": b.pos_y,
         "reference_x": a.target_0_pos_x, "reference_y": a.target_0_pos_y,
     } for a, b in zip(first, second, strict=True)]
+    return {"fileName": "original-test.csv", "frames": frames}
+
+
+@pytest.mark.parametrize("scenario", ["tracking", "strike"])
+def test_imported_replay_initial_hulls_clear_shore_and_preview_boats(scenario, recognizer):
     config = shore_config(
         escortStartAtBerth=True, standaloneVirtualSimulation=True,
         algorithmCommandProfile="escort-20261027", threatCount=2, previewEnabled=True,
         enemyIntent={"enabled": True, "mode": "manual",
-                     "importedTrajectory": {"fileName": "original-test.csv", "frames": frames}},
+                     "importedTrajectory": recorded_trajectory(scenario, recognizer)},
     )
     adapter = build_adapter("ESCORT_GUARD", 1, config)
     frame = adapter.step()
@@ -176,6 +186,50 @@ def test_imported_replay_initial_hulls_clear_shore_and_preview_boats(scenario, r
         for agent in frame.agents:
             if agent.type == "USV":
                 assert math.dist(position, (agent.x, agent.y)) >= safety.required_separation(target.type, agent.type)
+
+
+@pytest.mark.parametrize("scenario", model_source.DOUBLE_CLASSES)
+def test_imported_simulation_matches_preset_response_without_replacing_track(scenario, recognizer):
+    config = dict(standaloneVirtualSimulation=True, algorithmCommandProfile="escort-20261027",
+                  threatCount=2, previewEnabled=True)
+    settings = dict(enabled=True, mode="automatic", scenario=scenario)
+    preset = build_adapter("ESCORT_GUARD", 1, dict(config, enemyIntent=settings))
+    # A previous preset selection must have no effect on the imported animation.
+    imported = build_adapter("ESCORT_GUARD", 2, dict(config, enemyIntent=dict(
+        settings, scenario="strike", importedTrajectory=recorded_trajectory(scenario, recognizer))))
+    sim = imported.base.sim
+    assert not imported.base._strike_preset
+    original = sim.replay["enemy"].copy()
+
+    def recognize(adapter):
+        adapter.base.sim.start_escort()
+        adapter.set_mission_active(True)
+        for _ in range(1500):
+            info = adapter.step().metrics["enemyIntent"]
+            if info["status"] == "RECOGNIZED":
+                return info
+        pytest.fail("Replay did not reach recognition")
+
+    expected, actual = recognize(preset), recognize(imported)
+    for key in ("intent", "mode", "responseAction", "pendingAction", "responseStage"):
+        assert actual.get(key) == expected.get(key)
+    for _ in range(1500):
+        frame = imported.step()
+        if not frame.metrics["enemyIntent"]["pendingAction"]:
+            break
+    assert not frame.metrics["enemyIntent"]["pendingAction"]
+    if actual["responseAction"] == "guard":
+        assert frame.metrics["algorithmMode"] == "GUARD"
+    assert (sim.replay["enemy"] == original).all()
+    assert not sim.replay["evading"]
+
+
+def test_import_requires_standalone_simulation(imported_trajectory):
+    with pytest.raises(ValueError, match="独立虚拟仿真"):
+        build_adapter("ESCORT_GUARD", 1, {
+            "algorithmCommandProfile": "escort-20261027", "threatCount": 2,
+            "enemyIntent": {"enabled": True, "mode": "automatic", "importedTrajectory": imported_trajectory},
+        })
 
 
 def make(mode="manual", scenario="strike"):

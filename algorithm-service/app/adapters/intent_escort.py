@@ -166,11 +166,12 @@ class IntentEscortAdapter(CommandEscortAdapter):
 
     def configure_simulator(self):
         imported = self.imported_file_name is not None
-        automatic = not imported and self.intent_settings.get("mode", "manual") == "automatic"
+        automatic = self.intent_settings.get("mode", "manual") == "automatic"
         self.sim.configure_observation(self.recognizer, self.input_rows, automatic,
-                                       not imported and self.config.get("standaloneVirtualSimulation") is True,
+                                       self.config.get("standaloneVirtualSimulation") is True,
                                        imported=imported)
-        self._strike_preset = self.sim.standalone_replay and self.intent_settings.get("scenario") == "strike"
+        self._strike_preset = (not imported and self.sim.standalone_replay
+                               and self.intent_settings.get("scenario") == "strike")
         if self._strike_preset:
             self.sim.replay["enemy"] = self._strike_keyframes(0)
 
@@ -264,7 +265,8 @@ class IntentEscortAdapter(CommandEscortAdapter):
 
     def _present_strike_replay(self, frame, was_observing):
         sim = self.sim
-        if not sim.standalone_replay:
+        # Imported tracks share the simulation response, never the preset animation.
+        if not sim.standalone_replay or sim.imported_replay:
             return
         recognized = sim.observation_status == "RECOGNIZED" and sim.inference_result.get("intent") == "strike"
         if not recognized and not (self._strike_preset and sim.observation_status in {"WAITING", "OBSERVING"}):
@@ -305,9 +307,7 @@ class IntentEscortAdapter(CommandEscortAdapter):
         # action while awaiting recognition/operator input. Its generic
         # "manual withdrawal" phase would misdescribe this waiting state.
         if sim.observation_status == "RECOGNIZED" and sim.escort_only and not sim.manual_override:
-            if imported:
-                frame.phase = f"编队意图：{result['intentName']} · 外部轨迹回放"
-            elif sim.pending_action:
+            if sim.pending_action:
                 frame.phase = f"编队意图：{result['intentName']} · 等待目标进入感知范围"
             elif sim.automatic_response:
                 frame.phase = f"编队意图：{result['intentName']} · 护航监视"
@@ -318,7 +318,7 @@ class IntentEscortAdapter(CommandEscortAdapter):
             **({"fileName": self.imported_file_name} if imported else {}),
             "modelVersion": "double-usv-45d-transformer-20261117",
             "algorithmVersion": self.version, "sessionId": self.session_id,
-            "mode": "manual" if imported else self.intent_settings.get("mode", "manual"),
+            "mode": self.intent_settings.get("mode", "manual"),
             "scenario": self.intent_settings.get("scenario", "random"),
             "status": sim.observation_status, "observedFrames": sim.observed_frames,
             "windowLength": length, "progress": round(sim.observed_frames / length * 100),
@@ -326,7 +326,7 @@ class IntentEscortAdapter(CommandEscortAdapter):
             "responseAction": (
                 "guard" if strike_stage in {"WAITING_FOR_GUARD", "GUARDING"}
                 else RESPONSE_ACTIONS.get(result.get("intent"), "")
-            ) if sim.automatic_response and not sim.manual_override else "" if imported else "manual",
+            ) if sim.automatic_response and not sim.manual_override else "manual",
             "operatorOverride": sim.manual_override,
             "pendingAction": sim.pending_action or "",
             "replayEnded": bool(sim.replay["ended"]),

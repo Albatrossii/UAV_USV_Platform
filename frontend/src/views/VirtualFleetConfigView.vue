@@ -24,7 +24,7 @@ import CompactNodeViewBar from '@/components/monitoring/CompactNodeViewBar.vue'
 import CommandGroupSummary from '@/components/monitoring/CommandGroupSummary.vue'
 import EnemyIntentPanel, { type EnemyIntentConfig } from '@/components/monitoring/EnemyIntentPanel.vue'
 import EnemyIntentTelemetry from '@/components/monitoring/EnemyIntentTelemetry.vue'
-import { appendEnemyTracks, emptyEnemyTracks, importedReplayDemo, intentNames, showsEnemyTracks } from '@/utils/enemyIntentPresentation'
+import { appendEnemyTracks, emptyEnemyTracks, importedReplayStatus, intentNames, showsEnemyTracks } from '@/utils/enemyIntentPresentation'
 import { nodeMonitoringKey, useNodeMonitoring } from '@/composables/useNodeMonitoring'
 import { buildNodeCommunicationRows } from '@/utils/nodeCommunication'
 import { ApiClientError } from '@/api/http'
@@ -261,11 +261,15 @@ const importingEnemyTrajectory = ref(false)
 const sceneImportedTrajectory = shallowRef<EnemyIntentConfig['importedTrajectory']>()
 const selectedEnemyTrajectory = computed(() => isEscortAlgorithm.value && enemyIntentConfig.value.enabled
   ? enemyIntentConfig.value.importedTrajectory : undefined)
-const enemyTrajectoryNeedsReload = computed(() => selectedEnemyTrajectory.value !== sceneImportedTrajectory.value
-  && isEscortAlgorithm.value)
+const enemyTrajectoryNeedsReload = computed(() => {
+  if (!isEscortAlgorithm.value) return false
+  if (selectedEnemyTrajectory.value !== sceneImportedTrajectory.value) return true
+  const intent = currentAlgorithmFrame.value?.metrics.enemyIntent as Record<string, unknown> | undefined
+  return !!sceneImportedTrajectory.value && intent?.mode !== enemyIntentConfig.value.mode
+})
 const enemyTrajectoryStartBlock = computed(() => {
   if (importingEnemyTrajectory.value) return '正在读取轨迹文件，请稍候。'
-  if (enemyTrajectoryNeedsReload.value) return '轨迹来源已更改，请点击「生成场景」后再启动编队护航。'
+  if (enemyTrajectoryNeedsReload.value) return '轨迹或处置方式已更改，请点击「生成场景」后再启动编队护航。'
   return ''
 })
 if (forwardScoutEnabled.value) {
@@ -627,35 +631,33 @@ const importedObservation = computed(() => {
     || !Number.isInteger(count) || count < 0 || count > 32) return ''
   return count === 32 ? '观测完成 · 等待识别' : `轨迹观测 ${count}/32 帧`
 })
-const importedDemo = computed(() => {
+const importedStatus = computed(() => {
   const frame = currentAlgorithmFrame.value
-  return frame?.runId === state.runId ? importedReplayDemo(frame.metrics.enemyIntent) : null
+  return frame?.runId === state.runId ? importedReplayStatus(frame.metrics.enemyIntent) : null
 })
-watch([() => importedDemo.value ? currentAlgorithmFrame.value?.runId : undefined,
-  () => importedDemo.value?.ended === true], ([runId, ended], [previousRunId]) => {
+watch([() => importedStatus.value ? currentAlgorithmFrame.value?.runId : undefined,
+  () => importedStatus.value?.ended === true], ([runId, ended], [previousRunId]) => {
   const frame = currentAlgorithmFrame.value
-  const demo = importedDemo.value
-  if (!runId || !frame || !demo || !runtimeRecoveryUser || authStore.user?.username !== runtimeRecoveryUser) return
+  const replay = importedStatus.value
+  if (!runId || !frame || !replay || !runtimeRecoveryUser || authStore.user?.username !== runtimeRecoveryUser) return
   const at = new Date().toISOString()
   if (runId !== previousRunId) {
     appendExperimentEvent(runtimeRecoveryUser, runId, {
       id: 'imported-replay-recognized', at,
       kind: '外部轨迹识别结果已接收',
-      detail: { intent: demo.intentName, observedFrames: 32, sequence: frame.sequence, frameTimestamp: frame.timestamp },
+      detail: { intent: replay.intentName, observedFrames: 32, sequence: frame.sequence, frameTimestamp: frame.timestamp },
     })
-  }
-  if (runId !== previousRunId && !ended) {
     appendExperimentEvent(runtimeRecoveryUser, runId, {
       id: 'imported-replay-response', at,
-      kind: '应对提示开始显示',
-      detail: { intent: demo.intentName, response: demo.label, observedFrames: 32, sequence: frame.sequence, frameTimestamp: frame.timestamp },
+      kind: '识别时的仿真处置状态',
+      detail: { intent: replay.intentName, response: replay.label, observedFrames: 32, sequence: frame.sequence, frameTimestamp: frame.timestamp },
     })
   }
   if (ended) {
     appendExperimentEvent(runtimeRecoveryUser, runId, {
       id: 'imported-replay-complete', at,
       kind: '外部轨迹回放结束',
-      detail: { replayedFrames: demo.progress?.current, sequence: frame.sequence, frameTimestamp: frame.timestamp },
+      detail: { replayedFrames: replay.progress?.current, sequence: frame.sequence, frameTimestamp: frame.timestamp },
     })
   }
 }, { immediate: true, flush: 'sync' })
@@ -1790,6 +1792,7 @@ async function applyAlgorithmFrame(
 function usesImportedEnemyTrajectory(frame: AlgorithmRuntimeFrame, file: { fileName: string }) {
   const intent = frame.metrics.enemyIntent as Record<string, unknown> | undefined
   return intent?.source === 'IMPORTED_REPLAY' && intent.fileName === file.fileName
+    && intent.mode === enemyIntentConfig.value.mode
 }
 
 async function synchronizeInitialAlgorithmFrame(): Promise<boolean> {
@@ -2273,7 +2276,7 @@ watch((): WorkspaceHeaderState => ({
                         :locked="sceneLocked || scenarioLoading || missionStarting"
                         :trajectory-applied="!!selectedEnemyTrajectory && !enemyTrajectoryNeedsReload && scenarioReadyRunId === state.runId"
                         @importing="importingEnemyTrajectory = $event" />
-                      <ExperimentArchive v-if="runtimeRecoveryUser && (enemyIntentConfig.importedTrajectory || importedDemo)"
+                      <ExperimentArchive v-if="runtimeRecoveryUser && (enemyIntentConfig.importedTrajectory || importedStatus)"
                         :owner="runtimeRecoveryUser" />
                       <Teleport
                         v-if="expandedTrackLayer && props.active && !simulationRuntime.recovering.value"
@@ -2443,17 +2446,17 @@ watch((): WorkspaceHeaderState => ({
             <div class="vf-unity-stage" data-simulation-viewport></div>
             <CommandGroupSummary :metrics="missionMetrics" />
             <div class="vf-live-strip">
-            <span v-if="importedDemo" class="vf-imported-replay" :data-appearance="importedDemo.ended ? 'complete' : importedDemo.appearance">
+            <span v-if="importedStatus" class="vf-imported-replay" :data-appearance="importedStatus.ended ? 'complete' : importedStatus.appearance">
               <span role="status" class="vf-imported-replay-status">
                 <i aria-hidden="true"></i>
-                <strong>{{ importedDemo.ended ? '轨迹回放已结束' : '已识别 · ' + importedDemo.intentName }}</strong>
-                <span>应对提示 · {{ importedDemo.label }}</span>
+                <strong>{{ importedStatus.ended ? '轨迹回放已结束' : '已识别 · ' + importedStatus.intentName }}</strong>
+                <span>{{ importedStatus.label }}</span>
               </span>
-              <span v-if="importedDemo.progress" class="vf-imported-replay-progress">
-                {{ !importedDemo.ended && state.mission === 'PAUSED' ? '已暂停' : '回放' }}
-                {{ importedDemo.progress.current }}/{{ importedDemo.progress.total }} 帧
+              <span v-if="importedStatus.progress" class="vf-imported-replay-progress">
+                {{ !importedStatus.ended && state.mission === 'PAUSED' ? '已暂停' : '回放' }}
+                {{ importedStatus.progress.current }}/{{ importedStatus.progress.total }} 帧
               </span>
-              <span v-else-if="!importedDemo.ended">已观测 32/32 帧</span>
+              <span v-else-if="!importedStatus.ended">已观测 32/32 帧</span>
             </span>
             <span v-else><i></i>阶段 <strong>{{ importedObservation || missionPhaseLabel }}</strong></span>
             <span>可见目标 <strong>{{ visibleTargetCount }}</strong></span>

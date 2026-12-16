@@ -126,10 +126,8 @@ const paused = computed(() => props.missionState !== 'RUNNING')
 const stale = computed(() => receivedAt.value > 0 && now.value - receivedAt.value > 2500)
 const captureComplete = computed(() => Number(props.frame?.metrics.threatCount) > 0
   && Number(props.frame?.metrics.capturedThreatCount) >= Number(props.frame?.metrics.threatCount))
-const importedReplayEnded = computed(() => result.value?.source === 'IMPORTED_REPLAY' && result.value.replayEnded === true)
-const live = computed(() => !paused.value && !stale.value && !captureComplete.value && !importedReplayEnded.value)
+const live = computed(() => !paused.value && !stale.value && !captureComplete.value)
 const status = computed(() => {
-  if (importedReplayEnded.value) return '轨迹演示已完成'
   if (props.missionState === 'COMPLETED' || captureComplete.value) return '演示完成'
   if (props.missionState === 'PAUSED') return '演示已暂停'
   if (stale.value && !paused.value) return '等待新轨迹数据'
@@ -141,8 +139,6 @@ const status = computed(() => {
     ERROR: '识别未完成', CANCELLED: '观测已取消' } as Record<string, string>)[String(result.value?.status)] ?? '等待识别数据'
 })
 const action = computed(() => {
-  const intent = result.value
-  if (intent?.source === 'IMPORTED_REPLAY') return `已观测 ${intent.observedFrames}/${intent.windowLength} 帧`
   if (result.value?.operatorOverride) return '人工接管'
   const stagedResponse = stagedIntentResponseLabel(result.value)
   if (stagedResponse) return stagedResponse

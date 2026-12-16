@@ -28,6 +28,17 @@ function replayFrame(sequence: number, runId = 1, scenario = 'strike') {
 }
 afterEach(() => vi.useRealTimers())
 describe('enemy intent presentation', () => {
+  it('keeps showing the simulation response after an imported track ends', () => {
+    const sample = replayFrame(32)
+    Object.assign(sample.metrics.enemyIntent as object, {
+      source: 'IMPORTED_REPLAY', replayEnded: true, responseStage: 'GUARDING', readyGuardCount: 1,
+    })
+    const wrapper = mount(EnemyIntentTelemetry, { props: { frame: sample, missionState: 'RUNNING' } })
+    expect(wrapper.get('.intent-status').text()).toContain('意图已识别')
+    expect(wrapper.get('.intent-verdict').text()).toContain('守卫就位 1/2')
+    wrapper.unmount()
+  })
+
   it('moves the window inside its parent and supports resetting its position', async () => {
     const wrapper = mount(EnemyIntentTelemetry, { props: { frame: frame(), missionState: 'RUNNING' } })
     const panel = wrapper.get('section').element as HTMLElement

@@ -782,8 +782,9 @@ describe('VirtualFleetConfigView minimal simulation interface', () => {
       Object.defineProperty(input.element, 'files', { configurable: true, value: [file] })
       await input.trigger('change')
       await flushPromises()
+      await view.wrapper.get('[aria-label="意图识别处置方式"]').setValue('automatic')
       expect(view.setup.buildAlgorithmPrepareConfig([]).enemyIntent).toMatchObject({
-        importedTrajectory: { fileName: name, frames },
+        mode: 'automatic', importedTrajectory: { fileName: name, frames },
       })
       expect(view.wrapper.text()).toContain(`${name} · 32 帧`)
     }
@@ -812,7 +813,7 @@ describe('VirtualFleetConfigView minimal simulation interface', () => {
       sample.metrics.enemyIntent = {
         enabled: true, source, status: 'RECOGNIZED', observedFrames, windowLength: 32,
         replayEnded, replayedFrames: replayEnded ? 64 : observedFrames, totalReplayFrames: 64,
-        intent: 'assembly', intentName: '集结', confidence: .9,
+        intent: 'assembly', intentName: '集结', confidence: .9, mode: 'automatic', responseAction: 'escort',
       }
       return sample
     }
@@ -823,7 +824,6 @@ describe('VirtualFleetConfigView minimal simulation interface', () => {
     await setup.applyAlgorithmFrame(observing)
     await flushPromises()
     expect(wrapper.get('.vf-live-strip').text()).toContain('轨迹观测 31/32 帧')
-    expect(wrapper.find('.enemy-intent-demo').exists()).toBe(false)
     expect(wrapper.find('.vf-imported-replay').exists()).toBe(false)
     expect(appendExperimentEvent).not.toHaveBeenCalled()
 
@@ -837,8 +837,8 @@ describe('VirtualFleetConfigView minimal simulation interface', () => {
       detail: { intent: '集结', observedFrames: 32, sequence: 3, frameTimestamp: expect.any(Number) },
     }))
     expect(appendExperimentEvent).toHaveBeenNthCalledWith(2, 'admin', 7001, expect.objectContaining({
-      id: 'imported-replay-response', kind: '应对提示开始显示', at: expect.any(String),
-      detail: { intent: '集结', response: '继续护航监视', observedFrames: 32, sequence: 3, frameTimestamp: expect.any(Number) },
+      id: 'imported-replay-response', kind: '识别时的仿真处置状态', at: expect.any(String),
+      detail: { intent: '集结', response: '自动处置 · 护航监视', observedFrames: 32, sequence: 3, frameTimestamp: expect.any(Number) },
     }))
     expect(wrapper.get('[data-test="experiment-archive"]').text()).toContain('实验记录')
     expect(controlAlgorithmRun).not.toHaveBeenCalled()
@@ -846,7 +846,7 @@ describe('VirtualFleetConfigView minimal simulation interface', () => {
 
     const replayStatus = wrapper.get('.vf-live-strip .vf-imported-replay')
     expect(wrapper.get('[data-simulation-viewport]').element.contains(replayStatus.element)).toBe(false)
-    expect(replayStatus.text()).toContain('继续护航监视')
+    expect(replayStatus.text()).toContain('自动处置 · 护航监视')
     expect(replayStatus.get('.vf-imported-replay-progress').text()).toContain('32/64 帧')
     expect(replayStatus.text()).not.toContain('轨迹回放已结束')
 

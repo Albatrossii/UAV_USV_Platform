@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { computed, ref } from 'vue'
-import { importedReplayDemo, intentNames, intentProbabilities, stagedIntentResponseLabel } from '@/utils/enemyIntentPresentation'
+import { intentNames, intentProbabilities, intentResponseLabel } from '@/utils/enemyIntentPresentation'
 import { readImportedEnemyTrajectory, type ImportedEnemyTrajectory } from '@/utils/importedEnemyTrajectory'
 
 export interface EnemyIntentConfig {
@@ -24,7 +24,6 @@ function update(patch: Partial<EnemyIntentConfig>) {
 }
 const result = computed(() => props.metrics?.enemyIntent as Record<string, unknown> | undefined)
 const importedResult = computed(() => result.value?.source === 'IMPORTED_REPLAY')
-const replayDemo = computed(() => importedReplayDemo(result.value))
 const importError = ref('')
 const importing = ref(false)
 
@@ -56,27 +55,16 @@ const statusLabel = computed(() => ({
   OBSERVING: '正在观测双敌艇轨迹',
   RECOGNIZED: '编队意图已识别', ERROR: '识别未完成', CANCELLED: '观测已取消',
 })[String(result.value?.status)] ?? '生成场景后生效')
-const actionLabel = computed(() => ({
-  escort: '护航监视', guard: '守卫拦阻', capture: '协同围捕',
-})[String(result.value?.responseAction)] ?? '')
 const awaitingOperator = computed(() => result.value?.status === 'RECOGNIZED'
-  && result.value.mode !== 'automatic' && !result.value.operatorOverride)
-const responseStatus = computed(() => {
-  if (result.value?.operatorOverride) return '人工接管'
-  if (awaitingOperator.value) return '等待人工指令'
-  const stagedResponse = stagedIntentResponseLabel(result.value)
-  if (stagedResponse) return stagedResponse
-  if (result.value?.pendingAction) return `${actionLabel.value} · 等待进入感知范围后执行`
-  return '自动处置' + (actionLabel.value ? ` · ${actionLabel.value}` : '')
-})
+  && result.value.mode === 'manual' && !result.value.operatorOverride)
 const probabilities = computed(() => intentProbabilities(result.value?.probabilities))
 const names = intentNames
 const trajectorySource = ref<'preset' | 'sensor'>('preset')
 const pipelineStage = computed(() => {
-  if (result.value?.status === 'RECOGNIZED') return importedResult.value && !replayDemo.value ? 2 : 3
+  if (result.value?.status === 'RECOGNIZED') return 3
   return result.value?.status === 'OBSERVING' ? 1 : 0
 })
-const stages = computed(() => ['编队准备', '轨迹观测', '模型判别', importedResult.value ? '应对演示' : '策略响应'])
+const stages = ['编队准备', '轨迹观测', '模型判别', '策略响应']
 </script>
 
 <template>
@@ -89,7 +77,7 @@ const stages = computed(() => ['编队准备', '轨迹观测', '模型判别', i
     </label>
     <div v-if="modelValue.enabled || result?.enabled" class="enemy-intent-body">
       <template v-if="modelValue.enabled">
-        <label v-if="!modelValue.importedTrajectory">处置策略
+        <label>处置策略
           <select :value="modelValue.mode" :disabled="locked" aria-label="意图识别处置方式"
             @change="update({ mode: ($event.target as HTMLSelectElement).value as EnemyIntentConfig['mode'] })">
             <option value="manual">识别后手动处置</option>
@@ -155,9 +143,8 @@ const stages = computed(() => ['编队准备', '轨迹观测', '模型判别', i
         <template v-if="result.status === 'RECOGNIZED'">
           <div class="enemy-intent-recognized">{{ result.intentName }} <span>{{ (Number(result.confidence) * 100).toFixed(1) }}%</span></div>
           <span v-if="importedResult">已观测 {{ result.observedFrames }}/{{ result.windowLength }} 帧</span>
-          <span v-else>{{ responseStatus }}</span>
-          <strong v-if="replayDemo" class="enemy-intent-demo">{{ replayDemo.label }}</strong>
-          <small v-if="!importedResult && awaitingOperator">可展开下方语音与文本控制，输入或说出处置指令。</small>
+          <span>{{ intentResponseLabel(result) }}</span>
+          <small v-if="awaitingOperator">可展开下方语音与文本控制，输入或说出处置指令。</small>
           <div class="enemy-intent-probabilities">
             <div v-for="item in probabilities" :key="item.code" :class="{ winner: item.code === result.intent }">
               <span>{{ item.name }} {{ (item.value * 100).toFixed(1) }}%</span>
@@ -165,10 +152,9 @@ const stages = computed(() => ['编队准备', '轨迹观测', '模型判别', i
             </div>
           </div>
           <small v-if="probabilities[0] && probabilities[1] && probabilities[0].value - probabilities[1].value < .1">前两类概率接近，请结合轨迹观察。</small>
-          <small v-if="!importedResult && result.replayEnded">原轨迹已结束，处置继续</small>
+          <small v-if="result.replayEnded">原轨迹已结束，处置继续</small>
         </template>
         <span v-if="result.status === 'ERROR'" class="enemy-intent-error">{{ result.error }}</span>
-        <strong v-if="importedResult && result.replayEnded" class="enemy-intent-demo">本次轨迹演示已完成</strong>
         <small class="trajectory-filename">{{ importedResult ? `数据来源：外部轨迹回放 · ${result.fileName}` : '数据来源：预设轨迹回放 · 非实机在线识别' }}</small>
       </div>
     </div>
@@ -239,7 +225,6 @@ p, small { margin: 0; color: #a6c1c1; font-size: 11px; line-height: 1.6; }
 progress { width: 100%; height: 8px; accent-color: #2dd4bf; }
 .enemy-intent-recognized { display: flex; justify-content: space-between; align-items: center; gap: 5px; padding: 6px 8px; border: 1px solid #256c63; border-radius: 5px; background: #113b3c; color: #a3fff0; font-size: 15px; }
 .enemy-intent-recognized span { font-size: 12px; font-variant-numeric: tabular-nums; }
-.enemy-intent-demo { color: #9ce8db; }
 .enemy-intent-probabilities { display: grid; gap: 7px; color: #a6c1c1; font-size: 10px; }
 .enemy-intent-probabilities>div { display: grid; grid-template-columns: 5.8em minmax(0, 1fr); align-items: center; gap: 5px; font-variant-numeric: tabular-nums; }
 .enemy-intent-probabilities .winner { color: #8bf2d7; }

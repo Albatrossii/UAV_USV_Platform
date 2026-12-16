@@ -107,21 +107,22 @@ describe('EnemyIntentPanel', () => {
   })
 
   it.each([
-    ['assembly', '继续护航监视'],
-    ['surveillance', '继续护航监视'],
-    ['tracking', '守卫演示'],
-    ['evasion', '守卫演示'],
-    ['strike', '围捕演示'],
-  ])('shows the imported replay demonstration for %s', (intent, label) => {
+    [{ mode: 'manual', responseAction: 'manual' }, '等待人工指令'],
+    [{ mode: 'automatic', responseAction: 'escort' }, '自动处置 · 护航监视'],
+    [{ mode: 'automatic', responseAction: 'guard', responseStage: 'GUARDING', readyGuardCount: 1 }, '守卫就位 1/2'],
+    [{ mode: 'automatic', responseAction: 'capture', responseStage: 'CAPTURING' }, '协同围捕中'],
+    [{ mode: 'automatic', operatorOverride: true }, '人工接管'],
+  ] as const)('shows reported simulation state for imported tracks: %s', (response, label) => {
     const wrapper = mount(EnemyIntentPanel, { props: {
-      modelValue: { enabled: true, mode: 'manual', scenario: 'random' },
+      modelValue: { enabled: true, mode: response.mode, scenario: 'random' },
       metrics: { enemyIntent: {
         enabled: true, source: 'IMPORTED_REPLAY', status: 'RECOGNIZED',
-        observedFrames: 32, windowLength: 32, intent, confidence: .9,
+        observedFrames: 32, windowLength: 32, intent: 'strike', confidence: .9, replayEnded: true, ...response,
       } },
     } })
-    expect(wrapper.get('.enemy-intent-demo').text()).toBe(label)
-    expect(wrapper.get('[aria-current="step"]').text()).toContain('应对演示')
-    expect(wrapper.get('.enemy-intent-result').text()).not.toContain('等待人工指令')
+    const text = wrapper.get('.enemy-intent-result').text()
+    expect(text).toContain(label)
+    expect(text).toContain('原轨迹已结束，处置继续')
+    expect(wrapper.get('[aria-current="step"]').text()).toContain('策略响应')
   })
 })
