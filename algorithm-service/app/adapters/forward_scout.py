@@ -92,8 +92,7 @@ class ForwardScoutAdapter(CommandEscortAdapter):
             "usvCode": self.code_for(self.sim.platforms[task.usv_index].identifier)
                 if task and task.usv_index is not None else "",
             "targetCode": f"THREAT-{task.target_id:03d}" if task and task.target_id else "",
-            "message": _expand_native_codes(
-                self.sim.forward_scout_summary() if task else self.sim.last_message
-            ),
+            "message": _expand_native_codes(self.sim.forward_scout_summary())
+                if task else "场景已就绪，等待启动前方探索",
         }
         return frame

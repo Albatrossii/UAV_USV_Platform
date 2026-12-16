@@ -3,6 +3,51 @@ import type { AlgorithmRuntimeFrame, AlgorithmTargetFrame } from '@/types/missio
 export const intentNames: Record<string, string> = {
   assembly: '集结', evasion: '规避', strike: '打击', surveillance: '监视', tracking: '跟踪',
 }
+export function stagedIntentResponseLabel(result: Record<string, unknown> | undefined) {
+  switch (result?.responseStage) {
+    case 'WAITING_FOR_GUARD':
+      return '等待感知后开始守卫'
+    case 'GUARDING': {
+      const ready = `守卫就位 ${result.readyGuardCount ?? 0}/2`
+      return typeof result.captureStartError === 'string' && result.captureStartError
+        ? `${ready} · 暂未切换围捕 · ${result.captureStartError}` : ready
+    }
+    case 'CAPTURING':
+      return '协同围捕中'
+    case 'CAPTURE_COMPLETE':
+      return '协同围捕完成'
+    default:
+      return ''
+  }
+}
+
+export function intentResponseLabel(result: Record<string, unknown>) {
+  if (result.operatorOverride) return '人工接管'
+  if (result.mode === 'manual' || result.responseAction === 'manual') return '等待人工指令'
+  const stage = stagedIntentResponseLabel(result)
+  if (stage) return stage
+  const action = ({ escort: '护航监视', guard: '守卫拦阻', capture: '协同围捕' } as Record<string, string>)[String(result.responseAction)]
+  if (!action) return '等待处置状态'
+  return result.pendingAction ? `${action} · 等待进入感知范围后执行` : `自动处置 · ${action}`
+}
+
+export function importedReplayStatus(value: unknown) {
+  if (!value || typeof value !== 'object') return null
+  const result = value as Record<string, unknown>
+  if (result.enabled !== true || result.source !== 'IMPORTED_REPLAY' || result.status !== 'RECOGNIZED'
+    || result.observedFrames !== 32 || result.windowLength !== 32 || typeof result.intent !== 'string') return null
+  const intent = result.intent
+  if (!Object.prototype.hasOwnProperty.call(intentNames, intent)) return null
+  const appearance = result.responseAction === 'capture' || result.responseAction === 'guard'
+    ? result.responseAction : 'escort'
+  const { replayedFrames, totalReplayFrames } = result
+  const progress = typeof replayedFrames === 'number' && Number.isSafeInteger(replayedFrames)
+    && typeof totalReplayFrames === 'number' && Number.isSafeInteger(totalReplayFrames)
+    && totalReplayFrames >= 32 && replayedFrames >= 32 && replayedFrames <= totalReplayFrames
+    ? { current: replayedFrames, total: totalReplayFrames } : null
+  return { appearance, label: intentResponseLabel(result), intent, intentName: intentNames[intent], ended: result.replayEnded === true, progress }
+}
+
 export function intentProbabilities(value: unknown) {
   const record = value && typeof value === 'object' ? value as Record<string, unknown> : {}
   return Object.entries(intentNames).map(([code, name]) => ({

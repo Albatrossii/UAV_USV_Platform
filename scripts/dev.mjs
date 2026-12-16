@@ -39,8 +39,18 @@ function resolvePythonCommand() {
       : '',
   ].filter(Boolean).filter((candidate, index, all) => all.indexOf(candidate) === index)
   const rejected = []
+  let basicCommand
   for (const candidate of candidates) {
-    const check = spawnSync(candidate, ['-c', 'import numpy, scipy, sklearn, matplotlib'], {
+    const check = spawnSync(candidate, ['-c', [
+      'import sys, numpy, scipy, sklearn, matplotlib',
+      'try:',
+      '    import torch, pandas',
+      '    has_intent = True',
+      'except Exception:',
+      '    has_intent = False',
+      'print(sys.executable)',
+      'print("intent-ready" if has_intent else "basic-only")',
+    ].join('\n')], {
       cwd: root,
       encoding: 'utf8',
       windowsHide: true,
@@ -48,18 +58,17 @@ function resolvePythonCommand() {
       timeout: 30000,
     })
     if (!check.error && check.status === 0) {
-      const resolved = spawnSync(candidate, ['-c', 'import sys; print(sys.executable)'], {
-        cwd: root,
-        encoding: 'utf8',
-        windowsHide: true,
-        stdio: ['ignore', 'pipe', 'ignore'],
-        timeout: 5000,
-      })
-      return resolved.status === 0 && resolved.stdout.trim()
-        ? resolved.stdout.trim()
-        : candidate
+      const [executable, capability] = check.stdout.trim().split(/\r?\n/).slice(-2)
+      const command = executable || candidate
+      if (capability === 'intent-ready') return command
+      basicCommand ??= command
+    } else {
+      rejected.push(candidate)
     }
-    rejected.push(candidate)
+  }
+  if (basicCommand) {
+    console.warn('敌艇意图识别依赖未就绪。普通仿真可用，意图识别需要 algorithm-service/requirements-intent.txt。')
+    return basicCommand
   }
   throw new Error(
     'No Python runtime satisfies algorithm-service/requirements.txt. '

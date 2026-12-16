@@ -32,6 +32,7 @@ interface ViewSetup {
   currentAlgorithmFrame: AlgorithmRuntimeFrame | null
   scenarioReadyRunId: number | null
   scenarioLoading: boolean
+  unityReady: boolean
   algorithmPrepared: boolean
   generateScenario: () => Promise<void>
   prepareExternalAlgorithm: (allowWhileLoading?: boolean) => Promise<boolean>
@@ -284,6 +285,70 @@ describe('VirtualFleetConfigView return infrastructure payloads', () => {
     expect(prepareAlgorithmRun).toHaveBeenCalledOnce()
     expect(controlAlgorithmRun).not.toHaveBeenCalled()
     expect(setup.currentAlgorithmFrame?.targets[0]).toMatchObject({ x: 213, y: 115, z: 0, heading: 192 })
+  })
+
+  it('blocks a preset preview after importing a file and starts only a preview confirmed to use that file', async () => {
+    const { wrapper, setup, postToUnity } = await createView()
+    setup.unityReady = true
+    const local = buildReturnInfrastructure({ uavCount: 3, usvCount: 3, worldHeight: 280 })
+    const fileName = 'enemy-boats.json'
+    let confirmedSource = 'DATASET_REPLAY'
+    vi.mocked(fetchAlgorithmFrames).mockImplementation(async runId => {
+      const preview = escortBerthPreview(runId, local)
+      preview.metrics.enemyIntent = {
+        enabled: true, source: confirmedSource, status: 'WAITING', observedFrames: 0, windowLength: 32,
+        ...(confirmedSource === 'IMPORTED_REPLAY' ? { fileName, mode: 'automatic' } : {}),
+      }
+      return [preview]
+    })
+    await wrapper.get('.enemy-intent-panel [role="switch"]').setValue(true)
+    await setup.generateScenario()
+    sceneReady(setup.state.runId)
+    await flushPromises()
+    const start = wrapper.get<HTMLButtonElement>('button[title="编队护航（H）"]')
+    expect(start.element.disabled).toBe(false)
+
+    const frames = Array.from({ length: 32 }, (_, timestamp) => ({
+      timestamp, boat_1_x: timestamp, boat_1_y: 1, boat_2_x: timestamp + 2, boat_2_y: 3,
+      reference_x: 0, reference_y: 0,
+    }))
+    const file = new File([], fileName)
+    Object.defineProperty(file, 'text', { value: async () => JSON.stringify(frames) })
+    const input = wrapper.get('input[type="file"]')
+    Object.defineProperty(input.element, 'files', { configurable: true, value: [file] })
+    await input.trigger('change')
+    await flushPromises()
+    expect(wrapper.get('.trajectory-application').text()).toContain('生成场景后生效')
+    expect(start.element.disabled).toBe(true)
+    document.body.dispatchEvent(new KeyboardEvent('keydown', { key: 'h', bubbles: true }))
+    expect(controlAlgorithmRun).not.toHaveBeenCalled()
+
+    vi.setSystemTime(Date.now() + 1000)
+    postToUnity.mockClear()
+    await setup.generateScenario()
+    await flushPromises()
+    expect(wrapper.get('.vf-scene-status').text()).toContain(`算法未加载所选外部轨迹「${fileName}」`)
+    expect(postToUnity.mock.calls.some(([type]) => type === 'loadScenario')).toBe(false)
+
+    const mode = wrapper.get('[aria-label="意图识别处置方式"]')
+    await mode.setValue('automatic')
+    confirmedSource = 'IMPORTED_REPLAY'
+    vi.setSystemTime(Date.now() + 1000)
+    await setup.generateScenario()
+    expect(prepareAlgorithmRun).toHaveBeenLastCalledWith(setup.state.runId, 'ESCORT_GUARD', expect.objectContaining({
+      enemyIntent: expect.objectContaining({ mode: 'automatic', importedTrajectory: { fileName, frames } }),
+    }))
+    sceneReady(setup.state.runId)
+    await flushPromises()
+    expect(wrapper.get('.trajectory-application').text()).toBe('当前场景已应用此轨迹。')
+    expect(setup.currentAlgorithmFrame?.metrics.enemyIntent).toMatchObject({ source: 'IMPORTED_REPLAY', fileName })
+    await mode.setValue('manual')
+    expect(start.element.disabled).toBe(true)
+    await mode.setValue('automatic')
+    expect(start.element.disabled).toBe(false)
+    await start.trigger('click')
+    await flushPromises()
+    expect(controlAlgorithmRun).toHaveBeenCalledExactlyOnceWith(setup.state.runId, 'start')
   })
 
   it('keeps physical parking anchors when Unity acknowledges rendered UAV pivot height and model-facing yaw', async () => {

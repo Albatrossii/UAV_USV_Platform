@@ -43,7 +43,15 @@ export interface VirtualPoseBatchPayload {
   sampleTime: number
   vehicles: VirtualPoseInput[]
   targets: VirtualPoseInput[]
+  responseOverview?: boolean
   returnInfrastructure?: ReturnInfrastructure
+}
+
+// This cue belongs to the replay viewer. Repeating it with each matching
+// frame lets the renderer recover even if the first frame was coalesced.
+export function usesResponseOverview(frame: AlgorithmRuntimeFrame) {
+  const intent = frame.metrics?.enemyIntent as Record<string, unknown> | undefined
+  return intent?.enabled === true && intent.source === 'DATASET_REPLAY' && intent.status === 'RECOGNIZED'
 }
 
 export interface VirtualPoseState {
@@ -194,8 +202,6 @@ function poseFromTarget(
   const canonicalCode = supportedCode
     ? `${canonical.split('-')[0]}-${String(Number(canonical.split('-')[1])).padStart(3, '0')}`
     : `TARGET-${String(targetIndex + 1).padStart(3, '0')}`
-  // Some already-built scenes reserve TARGET-002 for the delayed scout threat.
-  // Bind only when the caller has confirmed that exact Unity object exists.
   const deviceCode = aliases[canonicalCode] ?? canonicalCode
   const eastM = finiteOr(target.x, 0) + origin.eastM
   const northM = finiteOr(target.y, 0) + origin.northM
@@ -279,6 +285,7 @@ export function adaptVirtualAlgorithmFrame(
       sampleTime: frame.timestamp,
       vehicles,
       targets,
+      ...(usesResponseOverview(frame) ? { responseOverview: true } : {}),
       ...(returnInfrastructure ? { returnInfrastructure } : {}),
     },
     nextState,

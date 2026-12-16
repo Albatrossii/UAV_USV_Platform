@@ -10,7 +10,7 @@ from pathlib import Path
 
 from app.adapters.forward_scout import ForwardScoutAdapter
 from app.navigation.usv_return import NativeReturnPlanner
-from runner import build_adapter
+from runner import build_adapter, start_escort_for_run
 from test_shore_departure import shore_config
 
 
@@ -24,6 +24,13 @@ CONFIG = {
 
 
 class ForwardScoutTests(unittest.TestCase):
+    def test_runner_rejects_conflicting_modes_and_invalid_target_counts(self):
+        conflicting = {**CONFIG, "enemyIntent": {"enabled": True}}
+        with self.assertRaisesRegex(ValueError, "不能.*同时启用"):
+            build_adapter("ESCORT_GUARD", 9, conflicting)
+        with self.assertRaisesRegex(ValueError, "仅支持一艘目标船"):
+            build_adapter("ESCORT_GUARD", 9, {**CONFIG, "threatCount": 2})
+
     def test_shore_preview_stages_protected_vessel_clear_of_island(self):
         config = shore_config(**{**CONFIG, "escortStartAtBerth": True,
                                  "shoreDeploymentMode": "SAFE_RELEASE"})
@@ -126,6 +133,32 @@ class ForwardScoutTests(unittest.TestCase):
         water = NativeReturnPlanner(config)
         self.assertTrue(water.route_clear((own.x, own.y), (target.x, target.y)))
         self.assertTrue(water.route_clear((own.x, own.y), (scout_goal[0], scout_goal[1])))
+
+    def test_shore_runtime_reaches_tracking_after_start(self):
+        adapter = build_adapter("ESCORT_GUARD", 15, shore_config(
+            **CONFIG, targetCount=2, escortStartAtBerth=True,
+        ))
+        clock = [0.0]
+        adapter.base.sim._forward_scout_clock = lambda: clock[0]
+        preview = adapter.step()
+        self.assertEqual(preview.metrics["forwardScout"]["state"], "READY")
+        self.assertEqual([target.code for target in preview.targets], ["PROTECTED-001"])
+        start_escort_for_run(adapter, "START")
+        adapter.set_mission_active(True)
+        for step in range(1500):
+            clock[0] = step / 80
+            frame = adapter.step()
+            info = frame.metrics["forwardScout"]
+            if info["state"] == "TRACKING":
+                break
+        else:
+            self.fail("shore runtime did not reach tracking")
+        self.assertEqual(info["targetCode"], "THREAT-001")
+        self.assertEqual(
+            [agent.code for agent in frame.agents
+             if agent.type == "USV" and agent.assignedTargetCode == info["targetCode"]],
+            [info["usvCode"]],
+        )
 
     def test_legacy_runner_start_enters_forward_scout(self):
         root = Path(__file__).resolve().parents[1]

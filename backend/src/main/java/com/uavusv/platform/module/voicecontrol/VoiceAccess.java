@@ -13,16 +13,20 @@ public class VoiceAccess {
     }
 
     public long user(boolean admin) {
-        var auth = SecurityContextHolder.getContext().getAuthentication();
-        if (auth == null || !auth.isAuthenticated() || "anonymousUser".equals(auth.getPrincipal()))
-            throw new VoiceFailure(401, "UNAUTHORIZED");
         var rows =
                 jdbc.queryForList(
-                        "SELECT id,role,enabled FROM app_user WHERE username=?", auth.getName());
+                        "SELECT id,role,enabled FROM app_user WHERE username=?", authenticatedUsername());
         if (rows.isEmpty()) throw new VoiceFailure(401, "UNAUTHORIZED");
         long id = ((Number) rows.get(0).get("id")).longValue();
         require(id, admin);
         return id;
+    }
+
+    String authenticatedUsername() {
+        var auth = SecurityContextHolder.getContext().getAuthentication();
+        if (auth == null || !auth.isAuthenticated() || "anonymousUser".equals(auth.getPrincipal()))
+            throw new VoiceFailure(401, "UNAUTHORIZED");
+        return auth.getName();
     }
 
     public void require(long id, boolean admin) {

@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, nextTick, onActivated, onBeforeUnmount, onDeactivated, onMounted, provide, reactive, ref, watch } from 'vue'
+import { computed, nextTick, onActivated, onBeforeUnmount, onDeactivated, onMounted, provide, reactive, ref, shallowRef, watch } from 'vue'
 import {
   AudioLines,
   ChevronRight,
@@ -12,6 +12,7 @@ import {
   Pause,
   Play,
   RefreshCw,
+  PlaneTakeoff,
 } from '@lucide/vue'
 
 import ConsoleLayout from '@/components/layout/ConsoleLayout.vue'
@@ -22,13 +23,16 @@ import NodeCommunicationPanel from '@/components/monitoring/NodeCommunicationPan
 import CompactNodeViewBar from '@/components/monitoring/CompactNodeViewBar.vue'
 import CommandGroupSummary from '@/components/monitoring/CommandGroupSummary.vue'
 import EnemyIntentPanel, { type EnemyIntentConfig } from '@/components/monitoring/EnemyIntentPanel.vue'
-import { appendEnemyTracks, emptyEnemyTracks, intentNames, showsEnemyTracks } from '@/utils/enemyIntentPresentation'
+import EnemyIntentTelemetry from '@/components/monitoring/EnemyIntentTelemetry.vue'
+import { appendEnemyTracks, emptyEnemyTracks, importedReplayStatus, intentNames, showsEnemyTracks } from '@/utils/enemyIntentPresentation'
 import { nodeMonitoringKey, useNodeMonitoring } from '@/composables/useNodeMonitoring'
 import { buildNodeCommunicationRows } from '@/utils/nodeCommunication'
 import { ApiClientError } from '@/api/http'
 import { interpretVoiceText } from '@/api/voiceIntelligence'
 import { fetchVoiceContexts, createVoiceProposal, confirmVoiceProposal, fetchVoiceExecution } from '@/api/voiceControl'
 import VoiceP0ControlPanel from '@/components/voice/VoiceP0ControlPanel.vue'
+import ExperimentArchive from '@/components/voice/ExperimentArchive.vue'
+import { appendExperimentEvent } from '@/services/experimentArchive'
 import {
   simulationRuntime,
   enqueueTacticalNotices,
@@ -50,6 +54,7 @@ import type { AlgorithmRuntimeFrame } from '@/types/mission'
 import type { UnityPresentationOutgoing, VoiceMockRuntimeHint, VoiceRuntimeState } from '@/types/voiceControl'
 import {
   adaptVirtualAlgorithmFrame,
+  usesResponseOverview,
   type EnuOrigin,
   type VirtualPoseStateMap,
 } from '@/utils/virtualAlgorithmFrameAdapter'
@@ -194,9 +199,11 @@ const algorithmPrepared = ref(restoredRuntime !== null)
 const registeredVoiceRunId = ref<number | null>(restoredRuntime?.state.runId ?? null)
 const algorithmPrepareError = ref('')
 const algorithmPreparing = ref(false)
+const missionStarting = ref(false)
 const missionActionMessage = ref('')
 const sceneSetupError = ref('')
 const webglExpanded = ref(false)
+const expandedTrackLayer = ref<HTMLDivElement | null>(null)
 const expandButton = ref<HTMLButtonElement | null>(null)
 const leftPanelCollapsed = ref(false)
 const panelTransitioning = ref(false)
@@ -225,7 +232,8 @@ const sceneLocked = computed(() => (
   || state.mission === 'PAUSED'
 ))
 const commandTargetCount = ref(restoredRuntime?.currentAlgorithmFrame?.metrics?.threatCount === 1 ? 1 : 2)
-const forwardScoutEnabled = ref((restoredRuntime?.currentAlgorithmFrame?.metrics?.forwardScout as Record<string, unknown> | undefined)?.enabled === true)
+const restoredForwardScout = restoredRuntime?.currentAlgorithmFrame?.metrics?.forwardScout as ForwardScoutMetrics | undefined
+const forwardScoutEnabled = ref(restoredForwardScout?.enabled === true)
 const restoredEnemyIntent = restoredRuntime?.currentAlgorithmFrame?.metrics?.enemyIntent as Record<string, unknown> | undefined
 const intentPreferenceKey = `virtual-fleet.enemy-intent.v1:${runtimeRecoveryUser}`
 function loadIntentPreference(): EnemyIntentConfig | null {
@@ -249,49 +257,53 @@ const enemyIntentConfig = ref<EnemyIntentConfig>((restoredIntentLocked ? null : 
   mode: restoredEnemyIntent?.mode === 'automatic' ? 'automatic' : 'manual',
   scenario: String(restoredEnemyIntent?.scenario ?? 'random'),
 })
+const importingEnemyTrajectory = ref(false)
+const sceneImportedTrajectory = shallowRef<EnemyIntentConfig['importedTrajectory']>()
+const selectedEnemyTrajectory = computed(() => isEscortAlgorithm.value && enemyIntentConfig.value.enabled
+  ? enemyIntentConfig.value.importedTrajectory : undefined)
+const enemyTrajectoryNeedsReload = computed(() => {
+  if (!isEscortAlgorithm.value) return false
+  if (selectedEnemyTrajectory.value !== sceneImportedTrajectory.value) return true
+  const intent = currentAlgorithmFrame.value?.metrics.enemyIntent as Record<string, unknown> | undefined
+  return !!sceneImportedTrajectory.value && intent?.mode !== enemyIntentConfig.value.mode
+})
+const enemyTrajectoryStartBlock = computed(() => {
+  if (importingEnemyTrajectory.value) return '正在读取轨迹文件，请稍候。'
+  if (enemyTrajectoryNeedsReload.value) return '轨迹或处置方式已更改，请点击「生成场景」后再启动编队护航。'
+  return ''
+})
 if (forwardScoutEnabled.value) {
   enemyIntentConfig.value = { ...enemyIntentConfig.value, enabled: false }
   commandTargetCount.value = 1
 }
 const replayHistoryKey = `${intentPreferenceKey}:replay-history`
-const replaySessionHistory = ref<Record<string, string[]>>((() => {
+const replaySessionHistory = ref<string[]>((() => {
   try {
     const saved: unknown = JSON.parse(localStorage.getItem(replayHistoryKey) ?? '[]')
-    const sessions = Array.isArray(saved) ? saved
-      : saved && typeof saved === 'object' ? (saved as Record<string, unknown>).random : undefined
-    return { random: Array.isArray(sessions) && sessions.every(id => typeof id === 'string')
-      ? [...new Set(sessions)].slice(-5) : [] }
-  } catch { return { random: [] } }
+    return Array.isArray(saved) && saved.every(id => typeof id === 'string') ? [...new Set(saved)].slice(-5) : []
+  } catch { return [] }
 })())
 watch(() => currentAlgorithmFrame.value?.metrics.enemyIntent, value => {
   const sample = value as Record<string, unknown> | undefined
-  if (sample?.scenario !== 'random' || typeof sample.sessionId !== 'string') return
-  const used = replaySessionHistory.value.random ?? []
+  if (sample?.source === 'IMPORTED_REPLAY' || sample?.scenario !== 'random' || typeof sample.sessionId !== 'string') return
+  const used = replaySessionHistory.value
   if (used[used.length - 1] === sample.sessionId) return
-  const updated = used.includes(sample.sessionId)
-    ? [sample.sessionId] : [...used, sample.sessionId].slice(-5)
-  replaySessionHistory.value = { random: updated }
+  replaySessionHistory.value = used.includes(sample.sessionId) ? [sample.sessionId] : [...used, sample.sessionId].slice(-5)
   try { localStorage.setItem(replayHistoryKey, JSON.stringify(replaySessionHistory.value)) } catch { /* best-effort */ }
 }, { immediate: true, flush: 'sync' })
-if (forwardScoutEnabled.value) {
-  enemyIntentConfig.value = { ...enemyIntentConfig.value, enabled: false }
-  commandTargetCount.value = 1
-}
-watch(enemyIntentConfig, config => {
+watch(enemyIntentConfig, ({ enabled, mode, scenario }) => {
   if (!runtimeRecoveryUser || authStore.user?.username !== runtimeRecoveryUser) return
-  try { localStorage.setItem(intentPreferenceKey, JSON.stringify(config)) } catch { /* best-effort */ }
+  try { localStorage.setItem(intentPreferenceKey, JSON.stringify({ enabled, mode, scenario })) } catch { /* best-effort */ }
 }, { flush: 'sync' })
 watch(() => enemyIntentConfig.value.enabled, enabled => {
-  if (enabled) {
-    forwardScoutEnabled.value = false
-    commandTargetCount.value = 2
-  }
+  if (!enabled) return
+  forwardScoutEnabled.value = false
+  commandTargetCount.value = 2
 }, { flush: 'sync' })
 watch(forwardScoutEnabled, enabled => {
-  if (enabled) {
-    enemyIntentConfig.value = { ...enemyIntentConfig.value, enabled: false }
-    commandTargetCount.value = 1
-  }
+  if (!enabled) return
+  enemyIntentConfig.value = { ...enemyIntentConfig.value, enabled: false }
+  commandTargetCount.value = 1
 }, { flush: 'sync' })
 const scenarioPlan = computed(() => {
   const plan = deriveAdaptiveScenarioPlan(state.uavCount, state.usvCount)
@@ -304,6 +316,7 @@ const returnInfrastructure = computed(() => buildReturnInfrastructure({
 }))
 const isCaptureAlgorithm = computed(() => state.algorithm.startsWith('GB_SFLA_CS'))
 const isEscortAlgorithm = computed(() => state.algorithm.startsWith('ESCORT_GUARD'))
+const forwardScoutActive = computed(() => isEscortAlgorithm.value && forwardScoutEnabled.value)
 const isSingleDeviceAlgorithm = computed(() => isCaptureAlgorithm.value || isEscortAlgorithm.value)
 // Preserve the identity of an already running legacy session while displaying two choices.
 const algorithmSelection = computed({
@@ -342,21 +355,43 @@ const algorithmMissionPhase = computed(() => String(
   || (state.mission === 'RUNNING' ? 'TRANSIT' : 'READY'),
 ).toUpperCase())
 const missionMetrics = computed(() => currentAlgorithmFrame.value?.metrics ?? {})
-const forwardScoutMetrics = computed(() => (missionMetrics.value.forwardScout ?? {}) as Record<string, unknown>)
+interface ForwardScoutMetrics {
+  enabled?: boolean
+  state?: string
+  uavCode?: string
+  targetCode?: string
+  usvCode?: string
+  message?: string
+}
+const forwardScoutMetrics = computed(() => missionMetrics.value.forwardScout as ForwardScoutMetrics | undefined)
+const forwardScoutModeMismatch = computed(() => currentAlgorithmFrame.value?.runId === state.runId
+  && (forwardScoutMetrics.value?.enabled === true) !== forwardScoutActive.value)
+const forwardScoutStatus = computed(() => ({
+  READY: '等待启动',
+  WAITING: missionMetrics.value.startupState === 'forming' ? '编队就位中' : '等待前出',
+  SEARCHING: '前出搜索',
+  TRACKING: '追击中',
+  ARRIVED: '追击艇已到位',
+})[forwardScoutMetrics.value?.state ?? ''] ?? '等待运行反馈')
+
 function sceneTargetAlias(targetCode: string) {
   const targetNumber = Number(targetCode.match(/^THREAT-(\d+)$/)?.[1])
   if (!Number.isInteger(targetNumber) || targetNumber < 1) return ''
-  const sceneCode = `TARGET-${String(scenarioPlan.value.protectedCount + targetNumber).padStart(3, '0')}`
-  return initialScenarioPoses.value.some(pose => pose.deviceType === 'TARGET' && pose.deviceCode === sceneCode)
-    ? sceneCode : ''
+  const sceneTargets = initialScenarioPoses.value.filter(pose => pose.deviceType === 'TARGET')
+  if (sceneTargets.some(pose => pose.deviceCode === targetCode)) return ''
+  // Older Unity builds fill the slot after the protected vessel with TARGET-002.
+  const sceneCode = `TARGET-${String(1 + targetNumber).padStart(3, '0')}`
+  return sceneTargets.some(pose => pose.deviceCode === sceneCode) ? sceneCode : ''
 }
-const forwardScoutSceneTargetAlias = computed(() => sceneTargetAlias(String(forwardScoutMetrics.value.targetCode ?? '')))
+const forwardScoutSceneTargetAlias = computed(() => sceneTargetAlias(forwardScoutMetrics.value?.targetCode ?? ''))
+
 function adaptScenarioFrame(frame: AlgorithmRuntimeFrame, previous: VirtualPoseStateMap) {
-  const targetCode = String((frame.metrics?.forwardScout as Record<string, unknown> | undefined)?.targetCode ?? '')
-  const alias = sceneTargetAlias(targetCode)
+  const scout = frame.metrics.forwardScout as ForwardScoutMetrics | undefined
+  const targetCode = scout?.enabled ? scout.targetCode : undefined
+  const alias = targetCode ? sceneTargetAlias(targetCode) : ''
   return adaptVirtualAlgorithmFrame(frame, previous, {
     fleetOrigin: fleetOriginEnu,
-    ...(targetCode && alias ? { targetCodeAliases: { [targetCode]: alias } } : {}),
+    targetCodeAliases: targetCode && alias ? { [targetCode]: alias } : undefined,
   })
 }
 const restoredPlaybackRate = Number(restoredRuntime?.currentAlgorithmFrame?.metrics?.simulationPlaybackRate)
@@ -586,6 +621,47 @@ const state = reactive(restoredRuntime?.state ?? {
 })
 watch(() => state.mission, mission => { simulationRuntime.missionState.value = mission }, { immediate: true, flush: 'sync' })
 
+const importedObservation = computed(() => {
+  const frame = currentAlgorithmFrame.value
+  const info = frame?.metrics.enemyIntent as Record<string, unknown> | undefined
+  if (frame?.runId !== state.runId || info?.enabled !== true || info.source !== 'IMPORTED_REPLAY') return ''
+  if (info.status === 'WAITING') return '等待编队就位'
+  const count = info.observedFrames
+  if (info.status !== 'OBSERVING' || info.windowLength !== 32 || typeof count !== 'number'
+    || !Number.isInteger(count) || count < 0 || count > 32) return ''
+  return count === 32 ? '观测完成 · 等待识别' : `轨迹观测 ${count}/32 帧`
+})
+const importedStatus = computed(() => {
+  const frame = currentAlgorithmFrame.value
+  return frame?.runId === state.runId ? importedReplayStatus(frame.metrics.enemyIntent) : null
+})
+watch([() => importedStatus.value ? currentAlgorithmFrame.value?.runId : undefined,
+  () => importedStatus.value?.ended === true], ([runId, ended], [previousRunId]) => {
+  const frame = currentAlgorithmFrame.value
+  const replay = importedStatus.value
+  if (!runId || !frame || !replay || !runtimeRecoveryUser || authStore.user?.username !== runtimeRecoveryUser) return
+  const at = new Date().toISOString()
+  if (runId !== previousRunId) {
+    appendExperimentEvent(runtimeRecoveryUser, runId, {
+      id: 'imported-replay-recognized', at,
+      kind: '外部轨迹识别结果已接收',
+      detail: { intent: replay.intentName, observedFrames: 32, sequence: frame.sequence, frameTimestamp: frame.timestamp },
+    })
+    appendExperimentEvent(runtimeRecoveryUser, runId, {
+      id: 'imported-replay-response', at,
+      kind: '识别时的仿真处置状态',
+      detail: { intent: replay.intentName, response: replay.label, observedFrames: 32, sequence: frame.sequence, frameTimestamp: frame.timestamp },
+    })
+  }
+  if (ended) {
+    appendExperimentEvent(runtimeRecoveryUser, runId, {
+      id: 'imported-replay-complete', at,
+      kind: '外部轨迹回放结束',
+      detail: { replayedFrames: replay.progress?.current, sequence: frame.sequence, frameTimestamp: frame.timestamp },
+    })
+  }
+}, { immediate: true, flush: 'sync' })
+
 let runtimeRecoveryWriteTimer: number | undefined
 
 function clearRuntimeRecovery() {
@@ -666,12 +742,9 @@ const voiceUnitySession = computed(() => ({
 }))
 
 const algorithmDescription = computed(() => {
-  const base = isCaptureAlgorithm.value
-    ? '算法负责目标分配、围捕航点、设备速度方向和捕获状态。'
-    : '支持语音控制护航、守卫、追击、编组和围捕。'
-  return isSingleDeviceAlgorithm.value
-    ? `${base} 支持整队命令、单设备临时接管与安全归队。`
-    : base
+  return isCaptureAlgorithm.value
+    ? '协同分配目标，规划围捕航点。'
+    : '支持编队护航与单设备临时接管。'
 })
 
 const speedValid = computed(() =>
@@ -683,12 +756,13 @@ const missionActionDisabled = computed(() => {
   if (
     ['RUNNING', 'COMPLETING', 'COMPLETED', 'FAILED', 'CANCELLED'].includes(state.mission)
     || !speedValid.value
-    || algorithmPreparing.value
+    || algorithmPreparing.value || missionStarting.value
   ) return true
   // Resuming uses the still-paused algorithm process. Unity can recover its
   // renderer independently and will catch up from the latest cached frame.
   if (state.mission === 'PAUSED') return !algorithmPrepared.value
   return !unityReady.value || scenarioLoading.value || scenarioReadyRunId.value !== state.runId
+    || forwardScoutModeMismatch.value || !!enemyTrajectoryStartBlock.value
 })
 const sceneSetupStatus = computed(() => {
   if (sceneSetupError.value) return sceneSetupError.value
@@ -852,8 +926,14 @@ function finishSceneRecovery() {
 
 function restoreLatestPose() {
   if (latestPoseBatch) {
-    const targetCode = String((currentAlgorithmFrame.value?.metrics?.forwardScout as Record<string, unknown> | undefined)?.targetCode ?? '')
-    const alias = sceneTargetAlias(targetCode)
+    // Recovery snapshots from older builds have no camera cue.
+    const frame = currentAlgorithmFrame.value
+    if (frame && latestPoseBatch.responseOverview == null && frame.runId === latestPoseBatch.runId
+      && frame.sequence === latestPoseBatch.sequence && usesResponseOverview(frame)) {
+      latestPoseBatch = { ...latestPoseBatch, responseOverview: true }
+    }
+    const targetCode = forwardScoutMetrics.value?.targetCode
+    const alias = forwardScoutSceneTargetAlias.value
     if (alias && Array.isArray(latestPoseBatch.targets)) {
       latestPoseBatch = {
         ...latestPoseBatch,
@@ -1201,12 +1281,12 @@ function validateFleetCount(value: number) {
 }
 
 async function generateScenario() {
-  if (sceneLocked.value || scenarioLoading.value) return
+  if (sceneLocked.value || scenarioLoading.value || importingEnemyTrajectory.value || missionStarting.value) return
   // Every newly generated escort run uses the latest six-craft command profile,
   // including when restoring settings from an older session.
   if (isEscortAlgorithm.value) state.uavCount = state.usvCount = 3
   if (isEscortAlgorithm.value && enemyIntentConfig.value.enabled) commandTargetCount.value = 2
-  if (isEscortAlgorithm.value && forwardScoutEnabled.value) commandTargetCount.value = 1
+  if (forwardScoutActive.value) commandTargetCount.value = 1
   if (state.uavCount > 3 || state.usvCount > 3) {
     missionActionMessage.value = '原场景提供 3 个停机坪和 3 个岸边泊位；岸边出发模式下，无人机和无人艇数量各不得超过 3 台。'
     return
@@ -1252,8 +1332,10 @@ async function generateScenario() {
   }), returnInfrastructure.value, fleetOriginEnu), returnInfrastructure.value, fleetOriginEnu)
   initialScenarioPoses.value = plannedScenarioPoses.value
   scenarioReadyRunId.value = null
+  sceneImportedTrajectory.value = undefined
   scenarioLoading.value = true
   const generationRunId = state.runId
+  const generationTrajectory = selectedEnemyTrajectory.value
 
   if (isEscortAlgorithm.value) {
     addLog(`authoritative escort preview pending: runId=${state.runId}`)
@@ -1271,9 +1353,12 @@ async function generateScenario() {
         ? [preparedFrame] : await fetchAlgorithmFrames(state.runId, 0)
       if (state.runId !== generationRunId) return
       const firstFrame = [...frames]
-        .filter(frame => frame.sequence > 0)
+        .filter(frame => frame.runId === generationRunId && frame.sequence > 0)
         .sort((left, right) => left.sequence - right.sequence)[0]
       if (!firstFrame) throw new Error('算法未返回初始帧')
+      if (generationTrajectory && !usesImportedEnemyTrajectory(firstFrame, generationTrajectory)) {
+        throw new Error(`算法未加载所选外部轨迹「${generationTrajectory.fileName}」。`)
+      }
       const adapted = adaptScenarioFrame(firstFrame, new Map())
       plannedScenarioPoses.value = [
         ...adapted.payload.vehicles.map(pose => ({ ...pose, deviceType: pose.deviceType ?? 'UAV' })),
@@ -1282,6 +1367,7 @@ async function generateScenario() {
       initialScenarioPoses.value = plannedScenarioPoses.value
       previousAlgorithmPoses = adapted.nextState
       currentAlgorithmFrame.value = firstFrame
+      sceneImportedTrajectory.value = generationTrajectory
       // Keep polling anchored at zero until mission start. The exact same
       // sequence-one coordinates are loaded into Unity now and re-applied as
       // an idempotent synchronization check before execution.
@@ -1334,10 +1420,8 @@ function buildAlgorithmPrepareConfig(initialPoses: ScenarioInitialPose[]) {
     adaptiveMultiTarget: isEscortAlgorithm.value,
     algorithmCommandProfile: isEscortAlgorithm.value ? 'escort-20261027' : undefined,
     enemyIntent: isEscortAlgorithm.value && enemyIntentConfig.value.enabled
-      ? { ...enemyIntentConfig.value,
-        excludedSessionIds: enemyIntentConfig.value.scenario === 'random'
-          ? [...(replaySessionHistory.value.random ?? [])] : [] } : undefined,
-    forwardScout: isEscortAlgorithm.value && forwardScoutEnabled.value,
+      ? { ...enemyIntentConfig.value, excludedSessionIds: [...replaySessionHistory.value] } : undefined,
+    ...(forwardScoutActive.value ? { forwardScout: true } : {}),
     singleDeviceControlEnabled: isSingleDeviceAlgorithm.value,
     startFromShore: true,
     escortStartAtBerth: isEscortAlgorithm.value,
@@ -1405,6 +1489,17 @@ const flightCommandBusy = ref(false)
 const flightCommandMessage = ref('')
 const flightLabels = ['起飞', '悬停', '降落']
 const flightStandby = computed(() => missionMetrics.value.startupState === 'standby')
+const flightPreparationRows = computed(() => [1, 2, 3].map(number => {
+  const code = `UAV-00${number}`
+  const altitude = currentAlgorithmFrame.value?.agents.find(agent => agent.code === code)?.z
+  return {
+    number,
+    code,
+    status: typeof altitude === 'number' && Number.isFinite(altitude)
+      ? `高度 ${altitude.toFixed(1)} m`
+      : '待命 · 等待遥测',
+  }
+}))
 async function prepareFlightCommand(uav: number, action: number) {
   if (flightCommandBusy.value || !props.active || !isEscortAlgorithm.value) return
   flightCommandBusy.value = true
@@ -1434,20 +1529,31 @@ async function prepareFlightCommand(uav: number, action: number) {
 }
 function handleEscortKey(event: KeyboardEvent) {
   const target = event.target as HTMLElement | null
-  if (!props.active || !isEscortAlgorithm.value || event.repeat || event.ctrlKey || event.metaKey || event.altKey
+  if (!props.active || !isEscortAlgorithm.value || forwardScoutActive.value || event.repeat || event.ctrlKey || event.metaKey || event.altKey
     || target?.closest('input, textarea, select, [contenteditable="true"]')) return
-  if (event.key.toLowerCase() === 'h' && !forwardScoutEnabled.value && !missionActionDisabled.value && !flightCommandBusy.value) { event.preventDefault(); void startMission() }
+  if (event.key.toLowerCase() === 'h' && !missionActionDisabled.value && !flightCommandBusy.value) { event.preventDefault(); void startMission() }
 }
 function handleEscortFrameKey(event: MessageEvent) {
   if (event.origin !== window.location.origin || event.data?.type !== 'escortHotkey') return
   const frame = document.querySelector<HTMLIFrameElement>('iframe[src*="/unity-virtual-fleet/index.html"]')
-  if (event.source !== frame?.contentWindow || !props.active || !isEscortAlgorithm.value || forwardScoutEnabled.value || missionActionDisabled.value || flightCommandBusy.value) return
+  if (event.source !== frame?.contentWindow || !props.active || !isEscortAlgorithm.value
+    || forwardScoutActive.value || missionActionDisabled.value || flightCommandBusy.value) return
   void startMission()
 }
 
 async function startMission() {
+  if (missionStarting.value) return
   missionActionMessage.value = ''
   const resuming = state.mission === 'PAUSED'
+  const startRunId = state.runId
+  if (!resuming && enemyTrajectoryStartBlock.value) {
+    missionActionMessage.value = enemyTrajectoryStartBlock.value
+    return
+  }
+  if (!resuming && forwardScoutModeMismatch.value) {
+    missionActionMessage.value = '任务模式已切换，请重新生成场景。'
+    return
+  }
   if (!speedValid.value) {
     missionActionMessage.value = '速度配置无效，请修正后再启动。'
     addLog(`missionStart blocked: ${missionActionMessage.value} runId=${state.runId}`)
@@ -1479,11 +1585,17 @@ async function startMission() {
     }
   }
   const initialFrameSynced = await synchronizeInitialAlgorithmFrame()
+  if (state.runId !== startRunId || missionStarting.value) return
   if (!initialFrameSynced) {
-    missionActionMessage.value = '算法首帧未返回，任务未启动，请稍后重试。'
+    missionActionMessage.value ||= '算法首帧未返回，任务未启动，请稍后重试。'
     addLog(`missionStart blocked: ${missionActionMessage.value}`)
     return
   }
+  if (!resuming && enemyTrajectoryStartBlock.value) {
+    missionActionMessage.value = enemyTrajectoryStartBlock.value
+    return
+  }
+  missionStarting.value = true
   try {
     await controlAlgorithmRun(state.runId, resuming ? 'resume' : 'start')
     state.mission = 'RUNNING'
@@ -1503,7 +1615,7 @@ async function startMission() {
       algorithmPrepared.value = false
       algorithmPreparePromise = null
       addLog(`algorithm process unavailable, rebuilding runId=${state.runId}`)
-      if (await prepareExternalAlgorithm()) {
+      if (await prepareExternalAlgorithm() && state.runId === startRunId) {
         const retryInitialFrameSynced = await synchronizeInitialAlgorithmFrame()
         if (!retryInitialFrameSynced) {
           addLog(`missionStart retry blocked: algorithm sequence=1 is not available`)
@@ -1528,6 +1640,8 @@ async function startMission() {
     }
     missionActionMessage.value = `启动失败：${message}`
     addLog(`missionStart failed: ${message}`)
+  } finally {
+    missionStarting.value = false
   }
 }
 
@@ -1610,6 +1724,7 @@ async function resetMission() {
   registeredVoiceRunId.value = null
   initialScenarioPoses.value = []
   scenarioReadyRunId.value = null
+  sceneImportedTrajectory.value = undefined
   scenarioLoading.value = false
   sceneSetupError.value = ''
   selectedDevice.value = ''
@@ -1674,15 +1789,28 @@ async function applyAlgorithmFrame(
   }
 }
 
+function usesImportedEnemyTrajectory(frame: AlgorithmRuntimeFrame, file: { fileName: string }) {
+  const intent = frame.metrics.enemyIntent as Record<string, unknown> | undefined
+  return intent?.source === 'IMPORTED_REPLAY' && intent.fileName === file.fileName
+    && intent.mode === enemyIntentConfig.value.mode
+}
+
 async function synchronizeInitialAlgorithmFrame(): Promise<boolean> {
+  const runId = state.runId
   try {
-    const frames = await fetchAlgorithmFrames(state.runId, 0)
+    const frames = await fetchAlgorithmFrames(runId, 0)
+    if (state.runId !== runId) return false
     const firstFrame = [...frames]
-      .filter(frame => frame.sequence > 0)
+      .filter(frame => frame.runId === runId && frame.sequence > 0)
       .sort((left, right) => right.sequence - left.sequence)[0]
 
     if (!firstFrame) {
       addLog(`algorithm initial frame unavailable: runId=${state.runId}`)
+      return false
+    }
+    const trajectory = sceneImportedTrajectory.value
+    if (trajectory && !usesImportedEnemyTrajectory(firstFrame, trajectory)) {
+      missionActionMessage.value = `当前算法未使用「${trajectory.fileName}」，请重新生成场景。`
       return false
     }
 
@@ -2074,115 +2202,161 @@ watch((): WorkspaceHeaderState => ({
           >
             <Teleport defer to="#shared-workspace-console-content" :disabled="!props.sharedShell">
               <div v-show="props.active || !props.sharedShell" class="workspace-console-content simulation-console-content">
-          <div v-if="isEscortAlgorithm && flightStandby" class="vf-flight-preparation" aria-label="无人机飞行准备">
-            <strong>无人机飞行准备</strong><p>列队准备：无人机可垂直起飞、悬停或降落；按 H 或点击编队护航后全体组队出发。</p>
-            <div v-for="uav in 3" :key="uav">
-              <strong>UAV-00{{ uav }}</strong>
-              <button v-for="(label, action) in flightLabels" :key="label" class="vf-button" type="button"
-                :disabled="flightCommandBusy" @click="prepareFlightCommand(uav, action)">{{ label }}</button>
-            </div>
-            <p v-if="flightCommandMessage" role="status">{{ flightCommandMessage }}</p>
-          </div>
+                <section v-if="isEscortAlgorithm && flightStandby" class="vf-flight-preparation" aria-label="无人机飞行准备">
+                  <header>
+                    <span class="task-console-section-title"><PlaneTakeoff :size="15" />无人机飞行准备</span>
+                    <span class="vf-flight-badge">待命</span>
+                  </header>
+                  <div class="vf-flight-body">
+                    <div v-for="uav in flightPreparationRows" :key="uav.code" class="vf-flight-row">
+                      <span class="vf-flight-device"><strong>{{ uav.code }}</strong><small>{{ uav.status }}</small></span>
+                      <button v-for="(label, action) in flightLabels" :key="label" class="vf-button" type="button"
+                        :aria-label="`${uav.code} ${label}`" :disabled="flightCommandBusy"
+                        @click="prepareFlightCommand(uav.number, action)">{{ label }}</button>
+                    </div>
+                    <p v-if="flightCommandMessage" role="status">{{ flightCommandMessage }}</p>
+                  </div>
+                </section>
 
-            <EnemyIntentPanel v-if="isEscortAlgorithm" v-model="enemyIntentConfig"
-              :metrics="missionMetrics" :locked="sceneLocked || scenarioLoading" />
-            <details v-if="isEscortAlgorithm" class="vf-forward-scout task-console-section" open>
-              <summary>单 UAV 前方探索 <small>发现后单 USV 追击</small></summary>
-              <div class="vf-forward-scout-body">
-                <label><input v-model="forwardScoutEnabled" type="checkbox" :disabled="sceneLocked || scenarioLoading" @change="generateScenario">启用前方探索场景</label>
-                <p>生成场景后点击“前方探索”：先编队护航，就位约 3 秒后派一架 UAV 搜索；本机发现目标后，最近的一艘 USV 追击。</p>
-                <p v-if="forwardScoutMetrics.enabled" role="status">
-                  {{ forwardScoutMetrics.message }}
-                </p>
-                <p v-if="forwardScoutMetrics.uavCode" class="vf-forward-scout-ids">
-                  侦察无人机 <strong>{{ forwardScoutMetrics.uavCode }}</strong>
-                  <template v-if="forwardScoutMetrics.targetCode"> · 静止目标 <strong>{{ forwardScoutMetrics.targetCode }}</strong>（画面中的黑色敌船<span v-if="forwardScoutSceneTargetAlias">，画面标注 {{ forwardScoutSceneTargetAlias }}</span>）</template>
-                  <template v-if="forwardScoutMetrics.usvCode"> · 追击无人艇 <strong>{{ forwardScoutMetrics.usvCode }}</strong></template>
-                </p>
-              </div>
-            </details>
-            <details class="vf-voice-config vf-scenario-config task-console-section">
-              <summary>
-                <span class="task-console-section-title"><AudioLines :size="16" />语音控制</span>
-                <span class="task-console-section-meta">语音 / 文本<ChevronRight class="task-console-section-arrow" :size="12" /></span>
-              </summary>
-              <VoiceP0ControlPanel
-                v-if="props.active || !props.sharedShell"
-                ref="voiceControlPanel"
-                refined
-                compact
-                :runtime-hint="voiceRuntimeHint"
-                :frame="currentAlgorithmFrame"
-                :unity-session="voiceUnitySession"
-                @presentation-message="sendPresentationMessage"
-              />
-            </details>
-            <details class="vf-scenario-config task-console-section">
-              <summary>
-                <span class="task-console-section-title"><LayoutGrid :size="16" />场景配置</span>
-                <span class="task-console-section-meta">
-                  <span>{{ state.uavCount }} UAV · {{ state.usvCount }} USV</span>
-                  <ChevronRight class="task-console-section-arrow" :size="12" />
-                </span>
-              </summary>
-              <div class="vf-scenario-body">
-                <label>算法
-                  <select v-model="algorithmSelection" :disabled="sceneLocked">
-                    <option value="ESCORT_GUARD" title="智能粒球仿真护航算法">智能粒球仿真护航</option>
-                    <option value="GB_SFLA_CS">GB-SFLA-CS 协同围捕</option>
-                  </select>
-                </label>
-                <p class="vf-description">{{ algorithmDescription }}</p>
-                <label v-if="isEscortAlgorithm">敌船数量
-                  <select v-model.number="commandTargetCount" :disabled="sceneLocked || enemyIntentConfig.enabled || forwardScoutEnabled"><option :value="1">1 艘</option><option :value="2">2 艘</option></select>
-                </label>
-                <div class="vf-plan-summary">
-                  <strong v-if="isEscortAlgorithm">{{ scenarioPlan.protectedCount }} 护航目标 · {{ scenarioPlan.threatCount }} 敌船</strong>
-                  <strong v-else>{{ scenarioPlan.threatCount }} 艘围捕目标敌船</strong>
-                  <span>{{ state.uavCount }} UAV · {{ state.usvCount }} USV · 世界 {{ scenarioPlan.worldWidth }}×{{ scenarioPlan.worldHeight }} m</span>
-                  <small v-if="isEscortAlgorithm">规划预览 · 同时来袭 {{ scenarioPlan.simultaneousThreats }} 艘 · {{ scenarioPlan.realtimeTier === 'PHASE_TWO_REALTIME' ? '实时仿真' : '容量模式' }}</small>
-                  <small v-else>规划预览 · 自动拆分协同围捕编组 · {{ scenarioPlan.realtimeTier === 'PHASE_TWO_REALTIME' ? '实时仿真' : '容量模式' }}</small>
-                  <small>岸边出发 · 无人机从停机坪起飞 · 无人艇从泊位离港</small>
-                </div>
-                <div class="vf-two-col">
-                  <label>UAV 数量
-                    <input v-model.number="state.uavCount" type="number" min="1" max="3" :disabled="sceneLocked || isEscortAlgorithm">
-                  </label>
-                  <label>USV 数量
-                    <input v-model.number="state.usvCount" type="number" min="1" max="3" :disabled="sceneLocked || isEscortAlgorithm">
-                  </label>
-                  <label>UAV 巡航速度 m/s
-                    <input v-model.number="state.uavSpeed" type="number" min="0" max="15" step="0.1" :disabled="sceneLocked">
-                    <small>上限 15 m/s</small>
-                  </label>
-                  <label>USV 巡航速度 m/s
-                    <input v-model.number="state.usvSpeed" type="number" min="0" max="4" step="0.1" :disabled="sceneLocked">
-                    <small>上限 4 m/s</small>
-                  </label>
-                </div>
-                <p v-if="state.uavCount > 3 || state.usvCount > 3" class="vf-note" role="status">
-                  原场景只有 3 个停机坪和 3 个岸边泊位，请将两类设备数量分别设为 1–3 台后生成场景。
-                </p>
-                <div class="vf-actions">
-                  <button class="vf-button primary" type="button" :disabled="sceneLocked || !unityReady || scenarioLoading" @click="generateScenario">
-                    <RefreshCw :size="15" /> 生成场景
-                  </button>
-                  <button class="vf-button" type="button" :disabled="!unityReady" @click="resetMission">
-                    <CircleStop :size="15" /> 重置
-                  </button>
-                </div>
-                <p v-if="!speedValid" class="vf-error">速度超过协议上限，请修正后再开始任务。</p>
-                <p v-if="missionActionMessage" class="vf-action-message">{{ missionActionMessage }}</p>
-              </div>
-            </details>
-            <NodeCommunicationPanel
-              :default-open="false"
-              :device-codes="sceneDeviceCodes"
-              :selected-device="selectedDevice"
-              :targets="simulationTargets"
-              target-source="算法仿真 · 当前场景"
-              @select="selectMonitoringDevice"
-            />
+                <details class="vf-scenario-config task-console-section" open>
+                  <summary>
+                    <span class="task-console-section-title"><LayoutGrid :size="15" />场景与任务配置</span>
+                    <span class="task-console-section-meta">
+                      <span>{{ state.uavCount }} UAV · {{ state.usvCount }} USV</span>
+                      <ChevronRight class="task-console-section-arrow" :size="12" />
+                    </span>
+                  </summary>
+                  <div class="vf-scenario-body">
+                    <label class="vf-scenario-field">算法
+                      <select v-model="algorithmSelection" :disabled="sceneLocked">
+                        <option value="ESCORT_GUARD" title="智能粒球仿真护航算法">智能粒球仿真护航</option>
+                        <option value="GB_SFLA_CS">GB-SFLA-CS 协同围捕</option>
+                      </select>
+                    </label>
+                    <p class="vf-description">{{ algorithmDescription }}</p>
+                    <div v-if="isEscortAlgorithm" class="vf-target-configuration">
+                      <label class="vf-scenario-field">敌船数量
+                        <select v-model.number="commandTargetCount" :disabled="sceneLocked || enemyIntentConfig.enabled || forwardScoutActive">
+                          <option :value="1">1 艘</option>
+                          <option :value="2">2 艘</option>
+                        </select>
+                      </label>
+                      <strong class="vf-target-pill">{{ scenarioPlan.protectedCount }} 护航目标 · {{ scenarioPlan.threatCount }} 敌船</strong>
+                    </div>
+                    <div class="vf-plan-summary" aria-label="海域规划">
+                      <span v-if="!isEscortAlgorithm">{{ scenarioPlan.threatCount }} 艘围捕目标</span>
+                      <span>世界 {{ scenarioPlan.worldWidth }}×{{ scenarioPlan.worldHeight }} m</span>
+                      <span>岸边出发</span>
+                      <span>{{ scenarioPlan.realtimeTier === 'PHASE_TWO_REALTIME' ? '实时仿真' : '容量模式' }}</span>
+                    </div>
+                    <details class="vf-fleet-parameters">
+                      <summary>
+                        <span>编组与巡航</span>
+                        <small>UAV {{ state.uavSpeed }} · USV {{ state.usvSpeed }} m/s</small>
+                        <ChevronRight :size="12" aria-hidden="true" />
+                      </summary>
+                      <div class="vf-two-col">
+                        <label class="vf-scenario-field">UAV 数量
+                          <input v-model.number="state.uavCount" type="number" min="1" max="3" :disabled="sceneLocked || isEscortAlgorithm">
+                        </label>
+                        <label class="vf-scenario-field">USV 数量
+                          <input v-model.number="state.usvCount" type="number" min="1" max="3" :disabled="sceneLocked || isEscortAlgorithm">
+                        </label>
+                        <label class="vf-scenario-field">UAV 巡航速度 (≤15m/s)
+                          <input v-model.number="state.uavSpeed" type="number" min="0" max="15" step="0.1" :disabled="sceneLocked">
+                        </label>
+                        <label class="vf-scenario-field">USV 巡航速度 (≤4m/s)
+                          <input v-model.number="state.usvSpeed" type="number" min="0" max="4" step="0.1" :disabled="sceneLocked">
+                        </label>
+                      </div>
+                    </details>
+                    <section v-if="isEscortAlgorithm" class="vf-extended-modes" aria-label="扩展任务模式">
+                      <div class="vf-modes-heading"><h4>扩展任务模式（互斥可选）</h4><small>生成场景前配置</small></div>
+                      <EnemyIntentPanel v-model="enemyIntentConfig" :metrics="missionMetrics"
+                        :locked="sceneLocked || scenarioLoading || missionStarting"
+                        :trajectory-applied="!!selectedEnemyTrajectory && !enemyTrajectoryNeedsReload && scenarioReadyRunId === state.runId"
+                        @importing="importingEnemyTrajectory = $event" />
+                      <ExperimentArchive v-if="runtimeRecoveryUser && (enemyIntentConfig.importedTrajectory || importedStatus)"
+                        :owner="runtimeRecoveryUser" />
+                      <Teleport
+                        v-if="expandedTrackLayer && props.active && !simulationRuntime.recovering.value"
+                        :to="expandedTrackLayer"
+                        :disabled="!webglExpanded"
+                      >
+                        <EnemyIntentTelemetry
+                          :docked="!webglExpanded"
+                          top-down
+                          :frame="currentAlgorithmFrame"
+                          :mission-state="simulationRuntime.missionState.value"
+                          :track-history="simulationRuntime.enemyTracks.value"
+                          :target-view="simulationRuntime.enemyTargetView.value"
+                          :rendered-track-history="simulationRuntime.renderedEnemyTracks.value"
+                        />
+                      </Teleport>
+                      <section class="vf-forward-scout">
+                        <label class="vf-scout-switch">
+                          <span>单 UAV 前方探索 <small>发现后单 USV 追击</small></span>
+                          <input v-model="forwardScoutEnabled" type="checkbox" role="switch" aria-label="单 UAV 前方探索"
+                            :disabled="sceneLocked || scenarioLoading" @change="generateScenario">
+                        </label>
+                        <div v-if="forwardScoutEnabled || forwardScoutMetrics?.enabled" class="vf-scout-body">
+                          <p>生成场景后点击「前方探索」。编队就位约 3 秒后派一架 UAV 搜索，发现静止目标后由一艘 USV 追击。</p>
+                          <div v-if="forwardScoutMetrics?.enabled" class="vf-scout-runtime" role="status">
+                            <strong>{{ forwardScoutStatus }}</strong>
+                            <p v-if="forwardScoutMetrics.message">{{ forwardScoutMetrics.message }}</p>
+                            <div class="vf-scout-tags">
+                              <span>侦察机 <b>{{ forwardScoutMetrics.uavCode || '—' }}</b></span>
+                              <span :title="forwardScoutSceneTargetAlias ? `Unity 画面编号 ${forwardScoutSceneTargetAlias}` : undefined">
+                                静止目标 <b>{{ forwardScoutMetrics.targetCode || '—' }}</b>
+                              </span>
+                              <span>追击艇 <b>{{ forwardScoutMetrics.usvCode || '—' }}</b></span>
+                            </div>
+                          </div>
+                        </div>
+                      </section>
+                    </section>
+                    <p v-if="state.uavCount > 3 || state.usvCount > 3" class="vf-note" role="status">
+                      原场景只有 3 个停机坪和 3 个岸边泊位，请将两类设备数量分别设为 1–3 台后生成场景。
+                    </p>
+                    <p v-if="!speedValid" class="vf-error">速度超过协议上限，请修正后再开始任务。</p>
+                    <p v-if="forwardScoutModeMismatch" class="vf-note" role="status">任务模式已切换，请重新生成场景。</p>
+                    <p v-if="enemyTrajectoryNeedsReload && !scenarioLoading" class="vf-note" role="status">{{ enemyTrajectoryStartBlock }}</p>
+                    <p v-if="sceneSetupError" class="vf-error" role="status">{{ sceneSetupError }}</p>
+                    <p v-if="missionActionMessage" class="vf-action-message" role="status">{{ missionActionMessage }}</p>
+                    <div class="vf-actions">
+                      <button class="vf-button primary" type="button" :disabled="sceneLocked || !unityReady || scenarioLoading || importingEnemyTrajectory || missionStarting" @click="generateScenario">
+                        <RefreshCw :size="15" /> 生成场景
+                      </button>
+                      <button class="vf-button" type="button" :disabled="!unityReady" @click="resetMission">
+                        <CircleStop :size="15" /> 重置
+                      </button>
+                    </div>
+                  </div>
+                </details>
+                <details class="vf-voice-config vf-scenario-config task-console-section">
+                  <summary>
+                    <span class="task-console-section-title"><AudioLines :size="15" />语音与文本智能控制</span>
+                    <ChevronRight class="task-console-section-arrow" :size="12" />
+                  </summary>
+                  <VoiceP0ControlPanel
+                    v-if="props.active || !props.sharedShell"
+                    ref="voiceControlPanel"
+                    refined
+                    compact
+                    :runtime-hint="voiceRuntimeHint"
+                    :frame="currentAlgorithmFrame"
+                    :unity-session="voiceUnitySession"
+                    @presentation-message="sendPresentationMessage"
+                  />
+                </details>
+                <NodeCommunicationPanel
+                  :default-open="true"
+                  :device-codes="sceneDeviceCodes"
+                  :selected-device="selectedDevice"
+                  :targets="simulationTargets"
+                  target-source="算法仿真 · 当前场景"
+                  @select="selectMonitoringDevice"
+                />
               </div>
             </Teleport>
           </TaskConsoleShell>
@@ -2204,6 +2378,7 @@ watch((): WorkspaceHeaderState => ({
             <button v-if="frameFailures > 0" type="button" @click="nextFramePollAt = 0; pollAlgorithmFrame()">立即查询</button>
           </p>
         <Teleport to="body">
+          <div v-show="webglExpanded && props.active" ref="expandedTrackLayer" class="vf-expanded-track-layer"></div>
           <button v-if="webglExpanded && props.active" type="button" class="vf-exit-expanded"
             @click="exitExpandedView"><Minimize2 :size="17" />返回原页面</button>
         </Teleport>
@@ -2226,7 +2401,7 @@ watch((): WorkspaceHeaderState => ({
             </div>
           </div>
           <div class="vf-view-toolbar">
-            <div class="vf-command-actions" role="group" aria-label="播放控制">
+            <div class="vf-command-actions">
               <label class="vf-playback-control" title="即时调整演示播放速度">
                 <span>演示速度</span>
                 <select :value="simulationPlaybackRate" aria-label="仿真演示速度"
@@ -2236,29 +2411,28 @@ watch((): WorkspaceHeaderState => ({
                   <option :value="16">16×</option><option :value="32">32×</option>
                 </select>
               </label>
-              <button class="vf-button success" type="button" :title="state.mission === 'PAUSED' ? '继续任务' : forwardScoutEnabled ? '单 UAV 前方探索' : isEscortAlgorithm ? '编队护航（H）' : '开始任务'" :disabled="missionActionDisabled || flightCommandBusy" @click="startMission">
-                <Play :size="15" /> <span>{{ algorithmPreparing ? '准备中' : state.mission === 'PAUSED' ? '继续' : forwardScoutEnabled ? '前方探索' : isEscortAlgorithm ? '编队护航（H）' : '开始' }}</span>
+              <button class="vf-button success" type="button"
+                :title="state.mission === 'PAUSED' ? '继续任务' : forwardScoutActive ? '单 UAV 前方探索' : isEscortAlgorithm ? '编队护航（H）' : '开始任务'"
+                :disabled="missionActionDisabled || flightCommandBusy" @click="startMission">
+                <Play :size="15" /> <span>{{ algorithmPreparing ? '准备中' : state.mission === 'PAUSED' ? '继续' : forwardScoutActive ? '前方探索' : isEscortAlgorithm ? '编队护航（H）' : '开始' }}</span>
               </button>
               <button class="vf-button" type="button" title="暂停任务" :disabled="state.mission !== 'RUNNING'" @click="pauseMission"><Pause :size="15" /><span>暂停</span></button>
               <button class="vf-button danger" type="button" title="停止任务" :disabled="state.mission === 'STOPPED'" @click="stopMission"><CircleStop :size="15" /><span>停止</span></button>
             </div>
-            <div class="vf-camera-actions" role="group" aria-label="视角控制">
+            <div class="vf-camera-actions">
               <select aria-label="跟随目标" :value="cameraTargetDevice" :disabled="!cameraControlsReady || !cameraDeviceCodes.length" @change="chooseCameraDevice">
                 <option v-if="!cameraDeviceCodes.length" value="">暂无设备</option>
                 <option v-for="deviceCode in cameraDeviceCodes" :key="deviceCode" :value="deviceCode">{{ deviceCode }}</option>
               </select>
               <button type="button" aria-label="跟随设备" :title="cameraTargetDevice ? `持续跟随 ${cameraTargetDevice}` : '等待场景中的无人机或无人艇就绪'" :class="{ active: cameraMode === 'device-follow' }" :aria-pressed="cameraMode === 'device-follow'" :disabled="!cameraTargetDevice || !cameraControlsReady" @click="followSelectedDevice"><Eye :size="15" /><span>跟随设备</span></button>
-              <button type="button" aria-label="全局视角" title="全局观察无人机与无人艇" :class="{ active: cameraMode === 'overview' }" :aria-pressed="cameraMode === 'overview'" :disabled="!cameraControlsReady" @click="setOverviewCamera"><Globe2 :size="15" /><span>全局视角</span></button>
+              <button type="button" aria-label="全局视角" title="自动跟随编队和活动节点，拖动或缩放后可点击恢复自动取景" :class="{ active: cameraMode === 'overview' }" :aria-pressed="cameraMode === 'overview'" :disabled="!cameraControlsReady" @click="setOverviewCamera"><Globe2 :size="15" /><span>全局视角</span></button>
+              <small class="vf-camera-status" :class="{ error: cameraFeedback }" role="status" aria-live="polite">{{ cameraStatus }}</small>
             </div>
           </div>
-          <small class="vf-camera-status" :class="{
-            error: cameraFeedback,
-            redundant: cameraControlsReady && cameraDeviceCodes.length && !cameraFeedback && !commandFocusActive,
-          }" role="status" aria-live="polite">{{ cameraStatus }}</small>
           <div v-if="sceneSetupStatus" class="vf-scene-status" :class="{ error: sceneSetupError }" role="status">
             <span>{{ sceneSetupStatus }}</span>
             <button v-if="sceneSetupError && unityReady && !recoveringScene" type="button"
-              class="vf-button" :disabled="sceneLocked || scenarioLoading" @click="generateScenario">重新生成</button>
+              class="vf-button" :disabled="sceneLocked || scenarioLoading || importingEnemyTrajectory || missionStarting" @click="generateScenario">重新生成</button>
           </div>
           </div>
           </Teleport>
@@ -2272,7 +2446,19 @@ watch((): WorkspaceHeaderState => ({
             <div class="vf-unity-stage" data-simulation-viewport></div>
             <CommandGroupSummary :metrics="missionMetrics" />
             <div class="vf-live-strip">
-            <span><i></i>阶段 <strong>{{ missionPhaseLabel }}</strong></span>
+            <span v-if="importedStatus" class="vf-imported-replay" :data-appearance="importedStatus.ended ? 'complete' : importedStatus.appearance">
+              <span role="status" class="vf-imported-replay-status">
+                <i aria-hidden="true"></i>
+                <strong>{{ importedStatus.ended ? '轨迹回放已结束' : '已识别 · ' + importedStatus.intentName }}</strong>
+                <span>{{ importedStatus.label }}</span>
+              </span>
+              <span v-if="importedStatus.progress" class="vf-imported-replay-progress">
+                {{ !importedStatus.ended && state.mission === 'PAUSED' ? '已暂停' : '回放' }}
+                {{ importedStatus.progress.current }}/{{ importedStatus.progress.total }} 帧
+              </span>
+              <span v-else-if="!importedStatus.ended">已观测 32/32 帧</span>
+            </span>
+            <span v-else><i></i>阶段 <strong>{{ importedObservation || missionPhaseLabel }}</strong></span>
             <span>可见目标 <strong>{{ visibleTargetCount }}</strong></span>
             <span v-if="isCaptureAlgorithm">行动距离 <strong>{{ Number(missionMetrics.targetTravelDistanceM ?? 0).toFixed(0) }} m</strong></span>
             <span v-else>已捕获 <strong>{{ Number(missionMetrics.capturedThreatCount ?? 0) }}/{{ scenarioPlan.threatCount }}</strong></span>
@@ -2313,29 +2499,71 @@ watch((): WorkspaceHeaderState => ({
 </template>
 
 <style scoped>
-.vf-forward-scout { margin: 10px 0; border: 1px solid #315254; border-radius: 8px; background: #11282cd9; color: #d7eeed; }
-.vf-forward-scout summary { padding: 11px 12px; cursor: pointer; font-size: 13px; font-weight: 600; }
-.vf-forward-scout summary small { margin-left: 8px; color: #9ebdbd; font-size: 10px; font-weight: 400; }
-.vf-forward-scout-body { display: grid; gap: 9px; padding: 0 12px 12px; }
-.vf-forward-scout-body label { display: flex; align-items: center; gap: 8px; font-size: 12px; }
-.vf-forward-scout-body input { accent-color: #6cddc2; }
-.vf-forward-scout-body p { margin: 0; color: #a6c1c1; font-size: 11px; line-height: 1.6; }
-.vf-scene-status { box-sizing: border-box; display: flex; flex-basis: 100%; flex-wrap: wrap; align-items: center; gap: 8px; padding: 4px 12px; color: #a6dfd2; font-size: 11px; }
+.vf-scene-status { display: flex; align-items: center; gap: 8px; padding: 4px 10px; color: #a6dfd2; font-size: 11px; }
 .vf-scene-status.error { color: #ffd1a1; }
 .vf-playback-control { display: flex; align-items: center; gap: 5px; color: #b2d7d2; font-size: 11px; white-space: nowrap; }
-.vf-playback-control select { min-height: 34px; padding: 5px; color: #8bf2d7; background: #0c2b31; border: 1px solid #37636a; border-radius: 5px; }
-.vf-flight-preparation { display: flex; flex-wrap: wrap; gap: 6px 16px; padding: 8px 12px; border-bottom: 1px solid #24454b; font-size: 12px; }
-.vf-flight-preparation p { width: 100%; margin: 0; color: #a5c9cc; }
-.vf-flight-preparation > div { display: flex; align-items: center; gap: 6px; }
+.vf-playback-control select { padding: 5px; color: #8bf2d7; background: #0c2b31; border: 1px solid #37636a; border-radius: 5px; }
 .workspace-embedded-root { width: 100%; height: 100%; min-width: 0; min-height: 0; }
 .workspace-console-content { display: flex; min-width: 0; flex-direction: column; gap: 10px; }
-.simulation-toolbar-content {
-  box-sizing: border-box;
-  display: flex;
-  width: 100%;
+.simulation-console-content {
+  --vf-card: #0b2026;
+  --vf-card-head: #102930;
+  --vf-card-border: #1e444d;
+  --vf-card-accent: #2dd4bf;
+  gap: 8px;
+}
+.simulation-console-content .task-console-section {
   min-width: 0;
-  flex-wrap: wrap;
+  overflow: hidden;
+  border: 1px solid var(--vf-card-border);
+  border-radius: 8px;
+  color: #d8efeb;
+  background: var(--vf-card);
+}
+.simulation-console-content .task-console-section > summary,
+.vf-flight-preparation > header {
+  display: flex;
+  min-height: 38px;
+  padding: 8px 9px;
+  box-sizing: border-box;
   align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+  list-style: none;
+  background: var(--vf-card-head);
+}
+.simulation-console-content .task-console-section > summary { cursor: pointer; }
+.simulation-console-content .task-console-section > summary:hover { background: #163640; }
+.simulation-console-content .task-console-section[open] > summary { border-bottom: 1px solid var(--vf-card-border); }
+.simulation-console-content .task-console-section-title { display: inline-flex; align-items: center; gap: 5px; font-size: 12px; font-weight: 650; }
+.simulation-console-content .task-console-section-title svg { flex: none; color: var(--vf-card-accent); }
+.simulation-console-content .task-console-section-meta { display: inline-flex; align-items: center; gap: 4px; font-size: 10px; color: #a1bfc4; }
+.simulation-console-content .task-console-section-arrow { flex: none; color: #8ebcbf; }
+.simulation-console-content details[open] > summary .task-console-section-arrow { transform: rotate(90deg); }
+.simulation-console-content summary::-webkit-details-marker { display: none; }
+.simulation-console-content :is(summary, button, select, input):focus-visible { outline: 2px solid var(--vf-card-accent); outline-offset: -2px; }
+.vf-flight-preparation { overflow: hidden; border: 1px solid #27736f; border-radius: 8px; background: var(--vf-card); }
+.vf-flight-preparation > header { border-bottom: 1px solid #27736f; background: #103338; }
+.vf-flight-badge, .vf-target-pill { border: 1px solid #266664; border-radius: 999px; color: #a2f6e7; background: #113436; }
+.vf-flight-badge { padding: 2px 7px; font-size: 10px; }
+.vf-flight-body { display: grid; gap: 5px; padding: 8px; }
+.vf-flight-row { display: grid; grid-template-columns: minmax(67px, 1.5fr) repeat(3, minmax(0, 1fr)); align-items: center; gap: 4px; }
+.vf-flight-device { display: grid; gap: 2px; font: 11px/1.35 Consolas, monospace; }
+.vf-flight-device small, .vf-flight-body p { margin: 0; color: #a5c9cc; font: 10px/1.4 system-ui, sans-serif; }
+.vf-flight-row .vf-button { min-height: 28px; padding: 0 2px; font-size: 11px; }
+.simulation-console-content .vf-button.primary {
+  border-color: #54ddd2;
+  color: #062328;
+  background: linear-gradient(110deg, #2dd4bf, #67d7f7);
+}
+.simulation-console-content .vf-button.primary:hover:not(:disabled) { background: linear-gradient(110deg, #7df1df, #a1e8ff); }
+.vf-voice-config > :deep(.voice-compact) { padding: 9px; }
+.simulation-toolbar-content {
+  width: 100%;
+  height: 100%;
+  min-height: 0;
+  background: transparent !important;
+  border: 0 !important;
 }
 .workspace-shared-content-root .vf-workbench.vf-unified-workbench { display: block; height: 100%; }
 .workspace-shared-content-root .vf-config-drawer,
@@ -2410,8 +2638,7 @@ watch((): WorkspaceHeaderState => ({
 .vf-config-panel { display: flex; flex-direction: column; gap: 10px; padding: 0 2px 2px 0; scrollbar-width: thin; scrollbar-color: #365451 transparent; }
 .vf-config-panel > * { flex-shrink: 0; }
 .vf-config-panel > .vf-panel-head { margin: 0; padding: 0 2px; }
-.vf-scenario-body { padding: 10px; }
-.vf-scenario-body > label:first-child { margin-top: 0; }
+.vf-scenario-body { display: grid; gap: 7px; padding: 9px; }
 .vf-panel-head, .vf-stage-head { display: flex; align-items: center; justify-content: space-between; gap: 10px; }
 .vf-panel-head { margin-bottom: 13px; }
 .vf-panel-head > div { display: flex; flex-wrap: wrap; align-items: baseline; gap: 4px 9px; min-width: 0; }
@@ -2424,18 +2651,92 @@ watch((): WorkspaceHeaderState => ({
 .vf-drawer-reopen { display: flex; width: 100%; height: 100%; padding: 12px 0; align-items: center; gap: 12px; flex-direction: column; color: #91b8b4; cursor: pointer; background: rgba(8,25,30,.94); border: 1px solid rgba(108,228,213,.18); border-radius: 8px; }
 .vf-drawer-reopen span { font-size: 11px; letter-spacing: .15em; writing-mode: vertical-rl; }
 .vf-drawer-reopen:hover { color: #6ce4d5; border-color: rgba(108,228,213,.4); }
-.vf-scenario-body label { display: grid; gap: 6px; margin-top: 11px; color: #9cc1bd; font-size: 11px; letter-spacing: 0; text-transform: none; }
-.vf-scenario-body input, .vf-scenario-body select { min-height: 36px; padding: 0 9px; color: #eafffb; background: #07171c; border: 1px solid #28515a; border-radius: 4px; }
-.vf-scenario-body input:disabled, .vf-scenario-body select:disabled { opacity: .55; }
-.vf-scenario-body small { color: #6f9697; font-size: 10px; }
-.vf-two-col { display: grid; grid-template-columns: 1fr 1fr; gap: 9px; }
-.vf-description, .vf-note { margin-top: 10px; color: #8fb4b2; font-size: 11px; line-height: 1.6; }
-.vf-plan-summary { display: grid; gap: 5px; margin-top: 10px; padding: 10px; border: 1px solid rgba(99,217,231,.24); border-radius: 5px; background: rgba(99,217,231,.05); }
-.vf-plan-summary strong { color: #eafffb; font-size: 12px; }
-.vf-plan-summary span, .vf-plan-summary small { color: #78aaa9; font-size: 10px; }
-.vf-forward-scout-ids { color: #9cc1bd; line-height: 1.6; }
-.vf-forward-scout-ids strong { color: #eafffb; }
-.vf-actions { display: flex; flex-wrap: wrap; gap: 7px; margin-top: 13px; }
+.vf-scenario-field { display: grid; gap: 3px; min-width: 0; color: #b1cfce; font-size: 10px; }
+.vf-scenario-field :is(input, select) {
+  box-sizing: border-box;
+  width: 100%;
+  min-width: 0;
+  min-height: 30px;
+  padding: 0 6px;
+  border: 1px solid var(--vf-card-border);
+  border-radius: 5px;
+  color: #eafffb;
+  background: #081c22;
+  font: inherit;
+  font-size: 11px;
+}
+.vf-scenario-field :disabled { opacity: .55; }
+.vf-two-col, .vf-target-configuration { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 7px; }
+.vf-target-configuration { grid-template-columns: minmax(0, 1fr) minmax(max-content, 1fr); align-items: end; }
+.vf-target-pill { align-self: end; padding: 6px; font-size: 10px; font-weight: 600; line-height: 1.6; text-align: center; }
+.vf-description, .vf-note { margin: 0; color: #a1bfc4; font-size: 10px; line-height: 1.5; }
+.vf-plan-summary { display: flex; align-items: center; flex-wrap: wrap; gap: 3px 5px; padding: 5px 6px; border: 1px solid var(--vf-card-border); border-radius: 5px; background: #0d2a33; color: #a8c7cb; font-size: 10px; font-variant-numeric: tabular-nums; }
+.vf-plan-summary span + span::before { content: '·'; margin-inline-end: 5px; color: #70b9b7; }
+.vf-fleet-parameters { min-width: 0; border: 1px solid var(--vf-card-border); border-radius: 5px; background: #102930; }
+.vf-fleet-parameters > summary { display: flex; align-items: center; gap: 5px; min-height: 30px; padding: 4px 6px; cursor: pointer; list-style: none; font-size: 10px; }
+.vf-fleet-parameters summary small { margin-inline-start: auto; color: #a1bfc4; font-size: 10px; text-align: end; }
+.vf-fleet-parameters summary svg { flex: none; color: #8ebcbf; }
+.vf-fleet-parameters[open] summary svg { transform: rotate(90deg); }
+.vf-fleet-parameters .vf-two-col { padding: 0 6px 6px; }
+.vf-extended-modes { display: grid; gap: 5px; padding-top: 7px; border-top: 1px dashed var(--vf-card-border); }
+.vf-extended-modes h4 { margin: 0; color: #a1bfc4; font-size: 10px; font-weight: 550; }
+.vf-modes-heading { display: flex; justify-content: space-between; flex-wrap: wrap; gap: 3px 6px; }
+.vf-modes-heading small { color: #a1bfc4; font-size: 10px; }
+.vf-forward-scout { min-width: 0; border: 1px solid var(--vf-card-border); border-radius: 6px; background: var(--vf-card-head); }
+.vf-forward-scout:has(.vf-scout-body) { border-color: #286b66; }
+.vf-scout-switch {
+  display: flex;
+  min-height: 34px;
+  padding: 5px 8px;
+  align-items: center;
+  justify-content: space-between;
+  gap: 5px;
+  cursor: pointer;
+  font-size: 11px;
+  font-weight: 600;
+}
+.vf-scout-switch small {
+  display: inline-block;
+  margin-inline-start: 2px;
+  padding: 0 4px;
+  border-radius: 4px;
+  color: #9ae1ef;
+  background: #153d41;
+  font: 9px/1.65 system-ui, sans-serif;
+}
+.vf-scout-switch input {
+  appearance: none;
+  position: relative;
+  flex: 0 0 28px;
+  width: 28px;
+  height: 16px;
+  margin: 0;
+  border: 1px solid #42616a;
+  border-radius: 999px;
+  background: #081c22;
+  cursor: inherit;
+}
+.vf-scout-switch input::before {
+  content: '';
+  position: absolute;
+  inset: 2px auto 2px 2px;
+  aspect-ratio: 1;
+  border-radius: 50%;
+  background: #a4bdc2;
+}
+.vf-scout-switch input:checked { border-color: var(--vf-card-accent); background: #15635d; }
+.vf-scout-switch input:checked::before { inset-inline: auto 2px; background: #a3fff0; }
+.vf-scout-switch input:disabled { opacity: .55; cursor: not-allowed; }
+.vf-scout-body { display: grid; gap: 6px; margin: 0 7px 7px; padding-inline-start: 7px; border-inline-start: 2px solid var(--vf-card-accent); }
+.vf-scout-body p { margin: 0; color: #a6c1c1; font-size: 10px; line-height: 1.55; overflow-wrap: anywhere; }
+.vf-scout-runtime { display: grid; gap: 5px; padding: 6px; border: 1px solid #24505a; border-radius: 5px; background: #0c2932; }
+.vf-scout-runtime > strong { color: #a3faea; font-size: 11px; }
+.vf-scout-tags { display: flex; flex-wrap: wrap; gap: 4px; }
+.vf-scout-tags span { padding: 2px 4px; border: 1px solid #24505a; border-radius: 4px; color: #b9dfe6; background: #102930; font-size: 9px; }
+.vf-scout-tags b { color: #e4f5f6; font: 9px Consolas, monospace; }
+.vf-actions { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 6px; }
+.vf-actions .vf-button { min-height: 32px; font-size: 11px; }
+.vf-scenario-body :is(.vf-action-message, .vf-error) { margin: 0; }
 .vf-button { display: inline-flex; align-items: center; justify-content: center; gap: 6px; min-height: 34px; padding: 0 10px; color: #dff8f4; background: rgba(108, 228, 213, .06); border: 1px solid rgba(108, 228, 213, .24); border-radius: 4px; cursor: pointer; }
 .vf-button, .vf-expand, .vf-camera-actions button { white-space: nowrap; }
 .vf-button:hover:not(:disabled) { border-color: #6ce4d5; color: #6ce4d5; }
@@ -2447,12 +2748,19 @@ watch((): WorkspaceHeaderState => ({
 .vf-error { margin-top: 10px; color: #ff8179; font-size: 11px; }
 .vf-action-message { margin: 10px 0 0; color: #9fe8df; font-size: 11px; line-height: 1.5; }
 .vf-stage-panel { position: relative; display: flex; height: 100%; min-height: 0; padding: 0; overflow: hidden; flex-direction: column; }
-.vf-stage-head { box-sizing: border-box; flex: 1 0 auto; max-width: 100%; min-height: 52px; padding: 8px 12px; flex-wrap: wrap; }
+.vf-stage-head { padding: 14px 15px; border-bottom: 1px solid rgba(108, 228, 213, .15); }
 .vf-stage-head > div:first-child { display: grid; gap: 3px; }
 .vf-stage-head strong { color: #ffcf72; font-size: 12px; }
-.vf-stage-actions { display: flex; min-width: 0; align-items: center; flex-wrap: wrap; gap: 8px; }
+.vf-stage-actions { display: flex; align-items: center; gap: 10px; }
 .vf-expand { display: inline-flex; align-items: center; justify-content: center; flex-shrink: 0; gap: 6px; min-height: 30px; padding: 0 9px; color: #dff8f4; background: #092027; border: 1px solid rgba(108,228,213,.3); border-radius: 4px; cursor: pointer; }
 .vf-stage-panel.expanded { position: fixed; inset: 10px; z-index: 2100; display: flex; flex-direction: column; background: #031015; box-shadow: 0 0 0 100vmax rgba(0,0,0,.82); }
+.vf-expanded-track-layer {
+  position: fixed;
+  inset: 11px 11px 45px;
+  z-index: 2102;
+  pointer-events: none;
+}
+.vf-expanded-track-layer > :deep(.intent-telemetry) { pointer-events: auto; }
 .vf-exit-expanded { position: fixed; top: 20px; right: 20px; z-index: 2205; display: flex; align-items: center; gap: 7px; min-height: 40px; padding: 8px 14px; border: 1px solid #70d4c4; border-radius: 6px; background: #103c40; color: #e2fff7; font: inherit; font-size: 14px; cursor: pointer; box-shadow: 0 3px 14px #0008; }
 .vf-exit-expanded:hover { background: #1a5256; }
 .vf-exit-expanded:focus-visible { outline: 2px solid #a6fff2; outline-offset: 3px; }
@@ -2470,17 +2778,25 @@ watch((): WorkspaceHeaderState => ({
 .vf-live-strip { display: flex; min-height: 34px; padding: 0 13px; align-items: center; flex-wrap: wrap; gap: 8px 18px; color: #7ea7a5; background: #06191f; border-top: 1px solid rgba(108,228,213,.16); border-bottom: 1px solid rgba(108,228,213,.1); font-size: 10px; }
 .vf-live-strip span { display: inline-flex; align-items: center; gap: 5px; }
 .vf-live-strip strong { color: #eafffb; font-size: 11px; }
-.vf-view-toolbar { box-sizing: border-box; display: flex; flex: 1 1 max-content; flex-wrap: wrap; min-width: 0; max-width: 100%; justify-content: space-between; align-items: center; gap: 6px 14px; padding: 6px 12px; }
-.vf-command-actions, .vf-camera-actions { display: flex; min-width: 0; flex-wrap: wrap; align-items: center; gap: 6px; }
-.vf-view-toolbar .vf-button { min-height: 34px; padding: 0 9px; font-size: 12px; }
-.vf-camera-actions button { display: inline-flex; min-height: 34px; padding: 0 9px; align-items: center; justify-content: center; flex-shrink: 0; gap: 5px; color: #b8d8d4; cursor: pointer; background: #081e24; border: 1px solid rgba(108,228,213,.22); border-radius: 4px; font-size: 12px; }
+.vf-live-strip .vf-imported-replay { --replay-accent: #80efda; gap: 10px; color: #b6d6d4; white-space: nowrap; }
+.vf-imported-replay[data-appearance="guard"] { --replay-accent: #ffcf72; }
+.vf-imported-replay[data-appearance="capture"] { --replay-accent: #ffb1ba; }
+.vf-imported-replay[data-appearance="complete"] { --replay-accent: #9df0b5; }
+.vf-imported-replay .vf-imported-replay-status { gap: 7px; }
+.vf-imported-replay .vf-imported-replay-status i { flex: none; background: var(--replay-accent); box-shadow: none; }
+.vf-imported-replay .vf-imported-replay-status strong { color: var(--replay-accent); }
+.vf-imported-replay-progress { padding-inline-start: 10px; border-inline-start: 1px solid #31525a; font-variant-numeric: tabular-nums; }
+.vf-command-actions { grid-area: commands; }
+.vf-camera-actions { grid-area: cameras; justify-self: end; flex-wrap: wrap; justify-content: flex-end; }
+.vf-command-actions, .vf-camera-actions { display: flex; align-items: center; gap: 7px; }
+.vf-command-actions .vf-button { margin: 0; }
+.vf-camera-actions button { display: inline-flex; min-height: 32px; padding: 0 9px; align-items: center; justify-content: center; flex-shrink: 0; gap: 5px; color: #b8d8d4; cursor: pointer; background: #081e24; border: 1px solid rgba(108,228,213,.22); border-radius: 4px; font-size: 10px; }
 .vf-camera-actions button.active, .vf-camera-actions button:hover:not(:disabled) { color: #6ce4d5; border-color: rgba(108,228,213,.5); }
 .vf-camera-actions button:disabled { cursor: not-allowed; opacity: .38; }
-.vf-camera-actions select { min-width: 92px; min-height: 34px; padding: 0 5px; color: #b8d8d4; background: #081e24; border: 1px solid rgba(108,228,213,.22); border-radius: 4px; font-size: 12px; }
+.vf-camera-actions select { min-width: 92px; min-height: 32px; padding: 0 5px; color: #b8d8d4; background: #081e24; border: 1px solid rgba(108,228,213,.22); border-radius: 4px; font-size: 10px; }
 .vf-camera-actions select:disabled { opacity: .38; }
-.vf-camera-status { box-sizing: border-box; flex-basis: 100%; padding: 0 12px 6px; color: #8fb4b2; font-size: 11px; text-align: right; overflow-wrap: anywhere; }
+.vf-camera-status { flex-basis: 100%; color: #8fb4b2; font-size: 10px; text-align: right; overflow-wrap: anywhere; }
 .vf-camera-status.error { color: #ff8179; }
-.vf-camera-status.redundant { position: absolute; width: 1px; height: 1px; padding: 0; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
 .vf-inspector-panel { padding: 0; border-radius: 16px; border-color: #243c42; background: #0d1e23; scrollbar-width: thin; scrollbar-color: #365451 transparent; }
 .vf-voice-collapse { position: absolute; top: 18px; right: 12px; z-index: 3; }
 .vf-voice-collapse:focus-visible { outline: 2px solid #73e2cd; outline-offset: 3px; }
@@ -2492,6 +2808,13 @@ watch((): WorkspaceHeaderState => ({
   .vf-app-title span { display: none; }
   .vf-app-header { min-height: 52px; }
   .vf-workspace-switch a, .vf-workspace-switch span { min-width: 90px; padding: 7px 12px; }
+  .vf-command-actions, .vf-camera-actions { gap: 5px; }
+  .vf-command-actions .vf-button { width: 32px; padding: 0; }
+  .vf-command-actions .vf-button span { display: none; }
+  .vf-camera-actions button { width: 32px; padding: 0; justify-content: center; }
+  .vf-camera-actions button span { display: none; }
+  .vf-stage-actions > strong, .vf-expand span { display: none; }
+  .vf-expand { width: 32px; padding: 0; justify-content: center; }
   .vf-unity-stage, .vf-unity-stage :deep(.unity-webgl-panel) { min-height: clamp(300px, calc(100vh - 330px), 650px); }
 }
 @media (max-width: 1500px) and (min-width: 1201px) {
@@ -2504,6 +2827,8 @@ watch((): WorkspaceHeaderState => ({
   .vf-workbench, .vf-workbench.left-collapsed, .vf-workbench.right-collapsed, .vf-workbench.left-collapsed.right-collapsed { overflow: visible; grid-template-columns: minmax(210px, 240px) minmax(440px, 1fr); grid-template-rows: auto; }
   .vf-inspector-drawer { grid-column: 1 / -1; min-height: 320px; }
   .vf-inspector-panel { max-height: 420px; }
+  .vf-camera-actions button { width: auto; padding: 0 9px; }
+  .vf-camera-actions button span { display: inline; }
 }
 @media (max-width: 800px) {
   .vf-app-header { grid-template-columns: 1fr; gap: 8px; padding: 10px 12px; }
@@ -2514,18 +2839,17 @@ watch((): WorkspaceHeaderState => ({
   .vf-drawer-reopen span { writing-mode: horizontal-tb; }
   .vf-unity-stage, .vf-unity-stage :deep(.unity-webgl-panel) { min-height: 380px; }
   .vf-two-col { grid-template-columns: 1fr; }
+  .vf-stage-actions strong { display: none; }
+  .vf-command-actions, .vf-camera-actions { justify-content: center; }
+  .vf-command-actions .vf-button { width: auto; padding: 0 10px; }
+  .vf-command-actions .vf-button span { display: inline; }
+  .vf-camera-actions { grid-column: auto; justify-self: center; }
 }
 @media (max-height: 850px) and (min-width: 1201px) {
   .virtual-fleet-page { height: calc(100dvh - 70px); min-height: 0; gap: 8px; }
   .vf-app-header { min-height: 46px; }
   .vf-workbench { gap: 8px; }
-  .vf-scenario-body { padding: 10px; }
   .vf-panel-head { margin-bottom: 8px; }
-  .vf-scenario-body label { gap: 4px; margin-top: 7px; }
-  .vf-scenario-body input, .vf-scenario-body select { min-height: 31px; }
-  .vf-description { margin: 7px 0 0; line-height: 1.4; }
-  .vf-plan-summary { margin-top: 7px; padding: 7px; }
-  .vf-actions { margin-top: 9px; }
   .vf-stage-head { padding: 9px 12px; }
   .vf-unity-stage, .vf-unity-stage :deep(.unity-webgl-panel) { min-height: 0; }
   .vf-live-strip { min-height: 29px; }
@@ -2533,7 +2857,6 @@ watch((): WorkspaceHeaderState => ({
 @media (min-width: 2200px) {
   .vf-workbench { --vf-left-width: 310px; --vf-right-width: 320px; gap: 16px; }
   .vf-app-header { min-height: 64px; padding-right: 22px; padding-left: 22px; }
-  .vf-scenario-body { padding: 14px; }
   .vf-stage-head { padding: 16px 18px; }
   .vf-camera-actions button { min-height: 36px; padding: 0 12px; font-size: 11px; }
 }
@@ -2552,6 +2875,7 @@ watch((): WorkspaceHeaderState => ({
   .vf-unity-stage, .vf-unity-stage :deep(.unity-webgl-panel) { min-height: 340px; }
   .vf-inspector-drawer.collapsed .vf-drawer-reopen { min-height: 42px; flex-direction: row; justify-content: center; }
   .vf-inspector-drawer.collapsed .vf-drawer-reopen span { writing-mode: horizontal-tb; }
+  .vf-stage-actions { flex-wrap: wrap; }
 }
 @container workspace (max-width: 700px) {
   .vf-app-header { grid-template-columns: minmax(0, 1fr); }
@@ -2562,6 +2886,8 @@ watch((): WorkspaceHeaderState => ({
   .vf-config-drawer.collapsed .vf-drawer-reopen { position: relative; height: 42px; }
   .vf-drawer-reopen { min-height: 42px; flex-direction: row; justify-content: center; }
   .vf-drawer-reopen span { writing-mode: horizontal-tb; }
+  .vf-camera-actions, .vf-command-actions { justify-self: stretch; flex-wrap: wrap; justify-content: center; }
+  .vf-stage-head { flex-wrap: wrap; gap: 8px; }
 }
 /* Keep scene tools compact while giving the voice workflow its own readable space. */
 .virtual-fleet-page { gap: 7px; }
@@ -2571,14 +2897,8 @@ watch((): WorkspaceHeaderState => ({
 .vf-workbench { --vf-left-width: clamp(240px, 18vw, 280px); --vf-right-width: clamp(350px, 26vw, 390px); gap: 12px; }
 .vf-panel-head { margin-bottom: 8px; }
 .vf-panel-head h3, .vf-stage-head h3 { font-size: 13px; }
-.vf-scenario-body label { margin-top: 7px; gap: 4px; font-size: 10px; }
-.vf-scenario-body input, .vf-scenario-body select { min-height: 30px; font-size: 11px; }
-.vf-description, .vf-note { margin-top: 6px; font-size: 10px; line-height: 1.4; }
-.vf-plan-summary { padding: 7px; margin-top: 7px; gap: 3px; }
 .vf-stage-head { padding: 8px 10px; }
 .vf-live-strip { min-height: 28px; }
-.vf-scenario-body select, .vf-scenario-body input { box-sizing: border-box; width: 100%; min-width: 0; }
-.vf-two-col { grid-template-columns: repeat(2, minmax(0, 1fr)); }
 @container workspace (min-width: 1100px) {
   .virtual-fleet-page { height: calc(100dvh - 40px); min-height: 0; overflow: hidden; }
   .vf-app-header { grid-template-columns: minmax(0, 1fr) auto; padding-block: 4px; gap: 4px; }
@@ -2593,6 +2913,8 @@ watch((): WorkspaceHeaderState => ({
   .vf-inspector-drawer.collapsed .vf-drawer-reopen { position: absolute; height: 100%; flex-direction: column; }
   .vf-inspector-drawer.collapsed .vf-drawer-reopen span { writing-mode: vertical-rl; }
   .vf-unity-stage, .vf-unity-stage :deep(.unity-webgl-panel) { min-height: 0; }
+  .vf-camera-actions button { width: 28px; padding: 0; }
+  .vf-camera-actions button span { display: none; }
 }
 @container workspace (min-width: 1100px) {
   .vf-app-header { grid-template-columns: minmax(0, 1fr) auto minmax(0, 1fr); }
@@ -2603,6 +2925,7 @@ watch((): WorkspaceHeaderState => ({
 /* Layout A: navigation and all controls share one console; the stage keeps the remaining space. */
 .virtual-fleet-page { height: calc(100dvh - 36px); min-height: 0; overflow: hidden; }
 .vf-workbench.vf-unified-workbench {
+  --vf-rail-width: 46px;
   --vf-left-width: clamp(340px, 25vw, 380px);
   --vf-current-left: var(--vf-left-width);
   grid-template-columns: var(--vf-current-left) minmax(0, 1fr);
@@ -2610,10 +2933,10 @@ watch((): WorkspaceHeaderState => ({
   overflow: hidden;
   gap: 12px;
 }
-.vf-workbench.vf-unified-workbench.left-collapsed { --vf-current-left: 48px; }
+.vf-workbench.vf-unified-workbench.left-collapsed { --vf-current-left: calc(var(--vf-rail-width) + 28px); }
 .vf-unified-workbench .vf-config-drawer {
   display: grid;
-  grid-template-columns: 48px minmax(0, 1fr);
+  grid-template-columns: var(--vf-rail-width) minmax(0, 1fr);
   grid-column: auto;
   border: 1px solid rgba(108, 228, 213, .18);
   border-radius: 8px;
@@ -2621,7 +2944,7 @@ watch((): WorkspaceHeaderState => ({
 }
 .vf-unified-workbench .vf-config-panel {
   position: absolute;
-  inset: 0 0 0 48px;
+  inset: 0 0 0 var(--vf-rail-width);
   width: auto;
   height: 100%;
   max-height: none;
@@ -2630,10 +2953,13 @@ watch((): WorkspaceHeaderState => ({
   overscroll-behavior: contain;
 }
 .vf-unified-workbench .vf-panel-head { min-height: 44px; padding: 0; }
-.vf-unified-workbench .vf-voice-config > :deep(.voice-compact) { padding: 10px; }
 .vf-unified-workbench .vf-stage-panel { min-width: 0; }
 .vf-unified-workbench .vf-unity-stage,
 .vf-unified-workbench .vf-unity-stage :deep(.unity-webgl-panel) { min-height: 0; }
+.vf-unified-workbench .vf-command-actions .vf-button { width: auto; padding: 0 10px; font-size: 12px; }
+.vf-unified-workbench .vf-command-actions .vf-button span { display: inline; }
+.vf-unified-workbench .vf-camera-actions button { width: 32px; height: 32px; padding: 0; }
+.vf-unified-workbench .vf-camera-actions button span { display: none; }
 
 @container workspace (max-width: 760px) {
   .virtual-fleet-page { height: auto; min-height: calc(100dvh - 36px); overflow: visible; }
@@ -2651,7 +2977,7 @@ watch((): WorkspaceHeaderState => ({
     max-height: 540px;
   }
   .vf-unified-workbench .vf-config-drawer.collapsed { height: 48px; grid-template-columns: minmax(0, 1fr); }
-  .vf-unified-workbench .vf-config-drawer.collapsed .vf-config-panel { position: absolute; inset: 0 0 0 48px; }
+  .vf-unified-workbench .vf-config-drawer.collapsed .vf-config-panel { position: absolute; inset: 0 0 0 var(--vf-rail-width); }
   .vf-unified-workbench .vf-config-drawer.collapsed :deep(.console-navigation-rail) {
     width: 100%; height: 48px; flex-direction: row; gap: 8px; padding: 5px;
     overflow: auto hidden; border-right: 0; scrollbar-width: none;
@@ -2663,6 +2989,9 @@ watch((): WorkspaceHeaderState => ({
   }
   .vf-unified-workbench .vf-stage-panel { height: 660px; min-height: 480px; }
   .vf-unified-workbench .vf-stage-panel.expanded { height: auto; min-height: 0; }
+  .vf-unified-workbench .vf-command-actions,
+  .vf-unified-workbench .vf-camera-actions { justify-content: center; justify-self: stretch; flex-wrap: wrap; }
+  .vf-unified-workbench .vf-camera-status { text-align: center; }
 }
 @media (prefers-reduced-motion: reduce) {
   .vf-workbench.vf-unified-workbench, .vf-unified-workbench .vf-config-panel { transition: none; }
@@ -2679,11 +3008,17 @@ watch((): WorkspaceHeaderState => ({
 .vf-side-brand { grid-column: 1 / -1; display: flex; align-items: center; justify-content: space-between; gap: 6px; padding: 0 12px; border-bottom: 1px solid #28464d; white-space: nowrap; }
 .vf-side-brand strong { color: #d8f0ec; font-size: 12px; }
 .vf-side-brand span { color: #81aab2; font-size: 10px; }
-.vf-balanced-page .vf-config-panel { position: absolute; inset: 47px 0 0 48px; width: auto; height: calc(100% - 47px); max-height: none; padding: 0 9px 12px; }
+.vf-balanced-page .vf-config-panel { position: absolute; inset: 47px 0 0 var(--vf-rail-width); width: auto; height: calc(100% - 47px); max-height: none; padding: 0 9px 12px; }
 .vf-balanced-page .vf-config-drawer > :deep(.console-navigation-rail) { grid-row: 2; }
 .vf-balanced-page .vf-config-drawer.collapsed { grid-template-rows: minmax(0, 1fr); }
 .vf-balanced-page .vf-config-drawer.collapsed .vf-side-brand { display: none; }
 .vf-balanced-page .vf-config-drawer.collapsed > :deep(.console-navigation-rail) { grid-row: 1; }
+@container workspace (min-width: 761px) {
+  .vf-balanced-page:not(.vf-embedded-page) .vf-config-drawer.collapsed > :deep(.task-console-reopen) {
+    inset-inline-start: var(--vf-rail-width);
+    width: auto;
+  }
+}
 .vf-main-column { display: flex; flex-direction: column; gap: 8px; min-width: 0; min-height: 0; overflow: hidden; }
 .vf-balanced-page .vf-app-header { display: flex; flex: 0 0 auto; min-height: 46px; padding: 5px 12px; gap: 10px; justify-content: space-between; }
 .vf-observed-device { display: flex; align-items: center; gap: 8px; min-width: 0; font-size: 10px; color: #8eb4ba; }
@@ -2694,8 +3029,23 @@ watch((): WorkspaceHeaderState => ({
 .vf-balanced-page .vf-workspace-switch a, .vf-balanced-page .vf-workspace-switch span { min-width: 78px; padding: 5px 10px; font-size: 10px; }
 .vf-balanced-page .vf-instance-status { flex-shrink: 0; font-size: 10px; }
 .vf-balanced-page .vf-stage-panel { height: auto; min-height: 0; flex: 1 1 0; display: flex; flex-direction: column; }
-.vf-mission-heading { min-width: 0; }
-.vf-stage-head h3 { font-size: 16px; }
+.vf-stage-top { display: flex; flex: 0 0 auto; align-items: center; justify-content: space-between; flex-wrap: wrap; background: linear-gradient(100deg, #112b32, #091e27); border-bottom: 1px solid #24434b; }
+.vf-balanced-page .vf-stage-head { flex: 0 0 auto; min-height: 52px; padding: 9px 12px; flex-wrap: nowrap; gap: 8px; background: linear-gradient(100deg, #112b32, #091e27); }
+.vf-balanced-page .vf-stage-top .vf-stage-head { flex: 1; border-bottom: 0; background: transparent; }
+.vf-balanced-page .vf-stage-top .vf-view-toolbar { border: 0; background: transparent; }
+.vf-balanced-page .vf-mission-heading { min-width: 0; }
+.vf-balanced-page .vf-stage-head h3 { font-size: 17px; }
+.vf-balanced-page .vf-mission-heading > span { font-size: 10px; }
+.vf-balanced-page .vf-stage-actions { min-width: 0; gap: 10px; }
+.vf-balanced-page .vf-stage-actions > .vf-algorithm-name { display: block; color: #9cc4c7; font-size: 11px; font-weight: 500; }
+.vf-view-toolbar { flex: 0 0 auto; display: flex; align-items: center; justify-content: space-between; gap: 6px 12px; padding: 6px 12px; border-bottom: 1px solid #24434b; background: #0a2027; }
+.vf-balanced-page .vf-command-actions { flex-shrink: 0; }
+.vf-balanced-page .vf-view-toolbar .vf-button { min-height: 29px; padding: 0 9px; font-size: 11px; }
+.vf-balanced-page .vf-camera-actions { min-width: 0; display: flex; justify-content: flex-end; flex-wrap: wrap; gap: 6px; }
+.vf-balanced-page .vf-camera-actions button { width: auto; height: 29px; min-height: 29px; padding: 0 8px; }
+.vf-balanced-page .vf-camera-actions button span { display: inline; }
+.vf-balanced-page .vf-camera-actions select { min-height: 29px; }
+.vf-balanced-page .vf-camera-status { flex-basis: auto; font-size: 10px; }
 .vf-balanced-page .vf-target-legend { position: static; flex: 0 0 auto; border: 0; border-radius: 0; padding: 0; background: transparent; }
 .vf-balanced-page .vf-target-legend i { box-shadow: none; }
 .vf-balanced-page .vf-unity-stage { height: auto; min-height: 180px; flex: 1 1 0; }
@@ -2719,25 +3069,38 @@ watch((): WorkspaceHeaderState => ({
   .vf-balanced-page .vf-workbench.vf-unified-workbench { --vf-left-width: 305px; }
   .vf-balanced-page .vf-instance-status { max-width: 145px; }
   .vf-balanced-page .vf-observed-device > small { display: none; }
+  .vf-balanced-page .vf-camera-status { flex-basis: 100%; }
+  .vf-balanced-page .vf-stage-top .vf-camera-status:not(.error) { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }
 }
 @container workspace (max-width: 1100px) {
   .virtual-fleet-page.vf-balanced-page { min-height: 700px; }
   .vf-balanced-page .vf-workbench.vf-unified-workbench { --vf-left-width: 286px; }
   .vf-balanced-page .vf-app-header { flex-wrap: wrap; gap: 5px; }
   .vf-balanced-page .vf-instance-status { max-width: none; width: 100%; font-size: 9px; }
+  .vf-balanced-page .vf-stage-head h3 { font-size: 15px; }
+  .vf-balanced-page .vf-view-toolbar { padding: 5px 8px; gap: 6px; }
+  .vf-balanced-page .vf-stage-top .vf-view-toolbar { width: 100%; }
+  .vf-balanced-page .vf-camera-actions button { width: 29px; padding: 0; }
+  .vf-balanced-page .vf-camera-actions button span { display: none; }
 }
 @container workspace (max-width: 760px) {
   .virtual-fleet-page.vf-balanced-page { height: auto; min-height: 0; overflow: visible; }
   .vf-balanced-page .vf-workbench.vf-unified-workbench { grid-template-columns: minmax(0, 1fr); grid-template-rows: auto auto; overflow: visible; }
-  .vf-balanced-page .vf-config-drawer { grid-template-columns: 48px minmax(0, 1fr); }
+  .vf-balanced-page .vf-config-drawer { grid-template-columns: var(--vf-rail-width) minmax(0, 1fr); }
   .vf-balanced-page .vf-config-panel { position: relative; grid-column: 2; grid-row: 2; inset: auto; height: auto; max-height: 450px; }
   .vf-balanced-page .vf-config-drawer.collapsed { height: 48px; grid-template-columns: minmax(0, 1fr); }
-  .vf-balanced-page .vf-config-drawer.collapsed .vf-config-panel { position: absolute; inset: 0 0 0 48px; }
+  .vf-balanced-page .vf-config-drawer.collapsed .vf-config-panel { position: absolute; inset: 0 0 0 var(--vf-rail-width); }
   .vf-balanced-page .vf-main-column { height: max(720px, calc(100dvh - 24px)); }
   .vf-balanced-page .vf-app-header { padding: 7px 9px; }
   .vf-balanced-page .vf-workspace-switch a, .vf-balanced-page .vf-workspace-switch span { min-width: 61px; padding-inline: 6px; }
   .vf-balanced-page .vf-observed-device { gap: 5px; font-size: 9px; }
   .vf-balanced-page .vf-observed-device strong { font-size: 11px; }
+  .vf-balanced-page .vf-stage-head { padding: 8px; }
+  .vf-balanced-page .vf-stage-actions > .vf-algorithm-name { max-width: 110px; font-size: 10px; }
+  .vf-balanced-page .vf-view-toolbar { flex-wrap: wrap; }
+  .vf-balanced-page .vf-view-toolbar .vf-camera-actions { flex: 1; justify-content: flex-end; }
+  .vf-balanced-page .vf-view-toolbar .vf-command-actions { justify-content: flex-start; }
+  .vf-balanced-page .vf-view-toolbar .vf-button { padding-inline: 7px; }
   .vf-balanced-page .vf-live-strip { padding: 6px 8px; gap: 5px 10px; }
 }
 /* Only the external logo, system navigation and header move into the shared shell.
@@ -2750,6 +3113,7 @@ watch((): WorkspaceHeaderState => ({
   --vf-left-width: var(--workspace-console-width, clamp(238px, calc(20vw - 48px), 317px));
   gap: var(--workspace-column-gap, 10px);
 }
+.vf-embedded-page .vf-workbench.vf-unified-workbench.left-collapsed { --vf-current-left: 48px; }
 .vf-embedded-page .vf-config-drawer {
   grid-template-columns: minmax(0, 1fr);
   grid-template-rows: minmax(0, 1fr);
@@ -2779,6 +3143,13 @@ watch((): WorkspaceHeaderState => ({
 
 /* Embedded overview and simulation use the same external stage geometry. */
 .vf-embedded-page .vf-main-column { gap: var(--workspace-panel-gap, 8px); }
+.vf-embedded-page .vf-stage-top {
+  box-sizing: border-box;
+  flex: 0 0 var(--workspace-stage-toolbar-height, auto);
+  height: var(--workspace-stage-toolbar-height, auto);
+  min-height: 0;
+  overflow: hidden;
+}
 .vf-embedded-page [data-test="compact-node-view-bar"] {
   height: var(--workspace-footer-height, auto) !important;
   flex-basis: var(--workspace-footer-height, auto) !important;

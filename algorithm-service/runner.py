@@ -81,6 +81,14 @@ def simulation_frame_interval(fps: float, config: dict) -> float:
     return 1.0 / (max(1.0, fps) * simulation_playback_rate(config))
 
 
+def start_escort_for_run(adapter, action: str) -> None:
+    base = adapter.base
+    if hasattr(base, "start_escort") and (
+        action == "START" or getattr(base.sim, "startup_state", None) == "standby"
+    ):
+        base.start_escort()
+
+
 def update_simulation_playback(config: dict, command: dict) -> None:
     if config.get("standaloneVirtualSimulation") is not True:
         raise ValueError("仅独立仿真允许调整演示速度")
@@ -378,8 +386,7 @@ def v1_main(args: argparse.Namespace, adapter, config: dict) -> int:
                                     adapter.set_mission_active(True)
                                     state = "RUNNING"
                             elif action in {"START", "RESUME"}:
-                                if action == "START" and hasattr(adapter.base, "start_escort"):
-                                    adapter.base.start_escort()
+                                start_escort_for_run(adapter, action)
                                 adapter.set_mission_active(True)
                                 state = "RUNNING"
                             elif action == "PAUSE":
@@ -570,8 +577,8 @@ def main() -> int:
     ).start()
     preview_enabled = bool(config.get("previewEnabled", False)) and not args.autostart
     state = "RUNNING" if args.autostart else "PREVIEW" if preview_enabled else "PREPARED"
-    if args.autostart and hasattr(adapter.base, "start_escort"):
-        adapter.base.start_escort()
+    if args.autostart and config.get("forwardScout") is True:
+        start_escort_for_run(adapter, "START")
     adapter.set_mission_active(state == "RUNNING" if config.get("startFromShore") is True else state != "PREVIEW")
     emit({"event": "runtimeReady", "runId": args.run_id, "algorithmCode": args.algorithm, "state": state})
     # Publish the authoritative initial pose while the run is still prepared.
@@ -600,8 +607,9 @@ def main() -> int:
                     emit({"event": "playbackError", "detail": str(error)})
                 continue
             if action in {"START", "RESUME"}:
-                if action == "START" and state in {"PREPARED", "PREVIEW"} and hasattr(adapter.base, "start_escort"):
-                    adapter.base.start_escort()
+                # The legacy control path must issue H as well as mark the run
+                # active; otherwise the intent replay remains in standby forever.
+                start_escort_for_run(adapter, action)
                 adapter.set_mission_active(True)
                 state = "RUNNING"
             elif action == "PAUSE":

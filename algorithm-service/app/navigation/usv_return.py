@@ -48,8 +48,9 @@ class NativeWaterGrid:
         self.resolution = _finite(data.get("resolutionM"))
         self.east = _finite(data.get("eastMinM"))
         self.north = _finite(data.get("northMinM"))
+        self.hull_radius = _finite(data.get("hullRadiusM"))
         self.width, self.height = data.get("width"), data.get("height")
-        if (self.resolution <= 0 or _finite(data.get("hullRadiusM")) < 6.0
+        if (self.resolution <= 0 or self.hull_radius < 6.0
                 or type(self.width) is not int or type(self.height) is not int
                 or not 1 <= self.width <= 4096 or not 1 <= self.height <= 4096):
             raise ValueError("native return water map has invalid dimensions or hull clearance")
@@ -82,6 +83,18 @@ class NativeWaterGrid:
         if not (self.bounds[0] <= point[0] < self.bounds[1] and self.bounds[2] <= point[1] < self.bounds[3]):
             return False
         return self.cell_safe(point) or self.corridor_segment(point, point)
+
+    def hull_clear(self, point: Point, radius: float) -> bool:
+        # Every safe cell certifies its full area for the map's hull radius.
+        # Cover any larger hull with those cells, excluding centreline-only corridors.
+        extra = max(0.0, radius - self.hull_radius)
+        x, y = point
+        left = math.floor((x - extra - self.east) / self.resolution)
+        right = math.floor((x + extra - self.east) / self.resolution)
+        bottom = math.floor((y - extra - self.north) / self.resolution)
+        top = math.floor((y + extra - self.north) / self.resolution)
+        return (0 <= left <= right < self.width and 0 <= bottom <= top < self.height
+                and all("0" not in self.rows[row][left:right + 1] for row in range(bottom, top + 1)))
 
     def corridor_segment(self, start: Point, end: Point) -> bool:
         return any(_segment_distance(start, a, b) <= 1e-6 and _segment_distance(end, a, b) <= 1e-6
@@ -182,6 +195,9 @@ class NativeReturnPlanner:
             return self._clear(self._global(start), self._global(end), self._obstacles(obstacles))
         except (ValueError, TypeError, OverflowError):
             return False
+
+    def hull_clear(self, position: Sequence[float], radius: float) -> bool:
+        return self.grid is not None and self.grid.hull_clear(self._global(position), radius)
 
     @staticmethod
     def _speed_parts(start: Point, end: Point, berth: Point, cruise: float) -> list[tuple[Point, float]]:

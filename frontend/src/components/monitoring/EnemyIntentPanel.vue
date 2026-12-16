@@ -1,76 +1,130 @@
 <script setup lang="ts">
-import { computed } from 'vue'
-import { intentNames, intentProbabilities } from '@/utils/enemyIntentPresentation'
+import { computed, ref } from 'vue'
+import { intentNames, intentProbabilities, intentResponseLabel } from '@/utils/enemyIntentPresentation'
+import { readImportedEnemyTrajectory, type ImportedEnemyTrajectory } from '@/utils/importedEnemyTrajectory'
 
 export interface EnemyIntentConfig {
   enabled: boolean
   mode: 'manual' | 'automatic'
   scenario: string
+  importedTrajectory?: ImportedEnemyTrajectory
 }
 const props = defineProps<{
   modelValue: EnemyIntentConfig
   metrics?: Record<string, unknown>
   locked?: boolean
+  trajectoryApplied?: boolean
 }>()
-const emit = defineEmits<{ 'update:modelValue': [value: EnemyIntentConfig] }>()
+const emit = defineEmits<{
+  'update:modelValue': [value: EnemyIntentConfig]
+  importing: [value: boolean]
+}>()
 function update(patch: Partial<EnemyIntentConfig>) {
   emit('update:modelValue', { ...props.modelValue, ...patch })
 }
 const result = computed(() => props.metrics?.enemyIntent as Record<string, unknown> | undefined)
+const importedResult = computed(() => result.value?.source === 'IMPORTED_REPLAY')
+const importError = ref('')
+const importing = ref(false)
+
+async function importTrajectory(event: Event) {
+  const input = event.target as HTMLInputElement
+  const file = input.files?.[0]
+  input.value = ''
+  if (!file || props.locked || importing.value) return
+  importError.value = ''
+  importing.value = true
+  emit('importing', true)
+  try {
+    const importedTrajectory = await readImportedEnemyTrajectory(file)
+    if (!props.locked && props.modelValue.enabled) update({ importedTrajectory })
+  } catch (error) {
+    importError.value = error instanceof Error ? error.message : '无法读取轨迹文件'
+  } finally {
+    importing.value = false
+    emit('importing', false)
+  }
+}
+
+function usePresetTrajectory() {
+  importError.value = ''
+  update({ importedTrajectory: undefined })
+}
 const statusLabel = computed(() => ({
   WAITING: props.metrics?.startupState === 'forming' ? '正在编队，完成后开始观测' : '等待编队护航后观测',
   OBSERVING: '正在观测双敌艇轨迹',
   RECOGNIZED: '编队意图已识别', ERROR: '识别未完成', CANCELLED: '观测已取消',
 })[String(result.value?.status)] ?? '生成场景后生效')
-const actionLabel = computed(() => ({
-  escort: '护航监视', guard: '守卫拦阻', capture: '协同围捕',
-})[String(result.value?.responseAction)] ?? '')
 const awaitingOperator = computed(() => result.value?.status === 'RECOGNIZED'
-  && result.value.mode !== 'automatic' && !result.value.operatorOverride)
-const responseStatus = computed(() => {
-  if (result.value?.operatorOverride) return '人工接管'
-  if (awaitingOperator.value) return '等待人工指令'
-  if (result.value?.pendingAction) return `${actionLabel.value} · 等待进入感知范围后执行`
-  return '自动处置' + (actionLabel.value ? ` · ${actionLabel.value}` : '')
-})
+  && result.value.mode === 'manual' && !result.value.operatorOverride)
 const probabilities = computed(() => intentProbabilities(result.value?.probabilities))
 const names = intentNames
-const pipelineStage = computed(() => result.value?.status === 'RECOGNIZED'
-  ? 3
-  : result.value?.status === 'OBSERVING' ? 1 : 0)
-const stages = computed(() => ['编队准备', '轨迹观测', '模型判别',
-  awaitingOperator.value ? '等待指令' : result.value?.pendingAction ? '等待感知' : '策略响应',
-])
+const trajectorySource = ref<'preset' | 'sensor'>('preset')
+const pipelineStage = computed(() => {
+  if (result.value?.status === 'RECOGNIZED') return 3
+  return result.value?.status === 'OBSERVING' ? 1 : 0
+})
+const stages = ['编队准备', '轨迹观测', '模型判别', '策略响应']
 </script>
 
 <template>
-  <details class="enemy-intent-panel task-console-section" open>
-    <summary>敌艇意图识别 <small>双艇轨迹回放</small></summary>
-    <div class="enemy-intent-body">
-      <label class="enemy-intent-enable">
-        <input type="checkbox" :checked="modelValue.enabled" :disabled="locked"
-          @change="update({ enabled: ($event.target as HTMLInputElement).checked })">
-        启用 GBCSSFLA + 意图识别
-      </label>
+  <section class="enemy-intent-panel">
+    <label class="enemy-intent-enable">
+      <span>敌艇意图识别 <small class="intent-badge">GBCSSFLA</small></span>
+      <input type="checkbox" role="switch" aria-label="敌艇意图识别"
+        :checked="modelValue.enabled" :disabled="locked"
+        @change="update({ enabled: ($event.target as HTMLInputElement).checked })">
+    </label>
+    <div v-if="modelValue.enabled || result?.enabled" class="enemy-intent-body">
       <template v-if="modelValue.enabled">
-        <p>两艘敌艇共享编队意图，观测 32 帧后识别。修改配置后生成场景，再点击“编队护航”。</p>
-        <label>处置方式
+        <label>处置策略
           <select :value="modelValue.mode" :disabled="locked" aria-label="意图识别处置方式"
             @change="update({ mode: ($event.target as HTMLSelectElement).value as EnemyIntentConfig['mode'] })">
             <option value="manual">识别后手动处置</option>
             <option value="automatic">识别后自动处置</option>
           </select>
         </label>
-        <label>演示轨迹
-          <select :value="modelValue.scenario" :disabled="locked" aria-label="意图识别演示轨迹"
-            @change="update({ scenario: ($event.target as HTMLSelectElement).value })">
-            <option value="random">随机轮换测试轨迹</option>
-            <option v-for="(name, code) in names" :key="code" :value="code">{{ name }}样本</option>
-          </select>
-        </label>
-        <p class="enemy-intent-note">样本类别仅用于选择演示数据，识别结果由模型给出。自动处置：打击→围捕，跟踪/规避→守卫，其余→护航监视。</p>
-        <p v-if="modelValue.scenario === 'random'">每次生成场景随机抽取尚未展示的测试轨迹，五条展示完再开始下一轮。</p>
-        <p v-else-if="modelValue.scenario === 'strike'">打击演示固定使用同一条样本。</p>
+        <fieldset class="trajectory-source">
+          <legend>轨迹来源模式</legend>
+          <div class="trajectory-options">
+            <label><input v-model="trajectorySource" type="radio" value="preset"><span>预设轨迹<small>固定 / 载入</small></span></label>
+            <label><input v-model="trajectorySource" type="radio" value="sensor"><span>感知轨迹<small>传感器实时</small></span></label>
+          </div>
+        </fieldset>
+        <template v-if="trajectorySource === 'preset'">
+          <label>预设轨迹选择
+            <select :value="modelValue.scenario" :disabled="locked || !!modelValue.importedTrajectory" aria-label="预设轨迹选择"
+              @change="update({ scenario: ($event.target as HTMLSelectElement).value })">
+              <option value="random">随机轮换</option>
+              <option v-for="(name, code) in names" :key="code" :value="code">{{ name }}态势</option>
+            </select>
+          </label>
+          <div class="trajectory-placeholder">
+            <label>
+              <strong>外部轨迹导入（CSV / JSON）</strong>
+              <span class="trajectory-picker" :class="{ disabled: locked || importing }">
+                选择文件
+                <input type="file" accept=".csv,.json" aria-label="选择外部轨迹文件" :disabled="locked || importing"
+                  @change="importTrajectory">
+              </span>
+            </label>
+            <small v-if="importing" role="status">正在读取轨迹…</small>
+            <small v-if="importError" class="enemy-intent-error" role="alert">{{ importError }}</small>
+            <template v-if="modelValue.importedTrajectory">
+              <small class="trajectory-filename">{{ modelValue.importedTrajectory.fileName }} · {{ modelValue.importedTrajectory.frames.length }} 帧</small>
+              <small class="trajectory-application" aria-live="polite">{{ trajectoryApplied
+                ? '当前场景已应用此轨迹。' : '文件已读取，生成场景后生效。' }}</small>
+              <button type="button" class="trajectory-reset" :disabled="locked || importing" @click="usePresetTrajectory">恢复预设轨迹</button>
+            </template>
+            <small v-else>使用同一平面坐标系，坐标单位为米，时间单位为秒。</small>
+          </div>
+          <p v-if="!modelValue.importedTrajectory && modelValue.scenario === 'random'">每次生成场景从本轮尚未使用的预设轨迹中随机选取一条。</p>
+        </template>
+        <p v-else class="trajectory-placeholder">
+          <strong>实时轨迹感知 · 接入预览</strong>
+          <span>雷达、光电与 AIS 可提供连续观测轨迹。</span>
+        </p>
+        <p>两艘敌艇共享编队意图。配置后生成场景，启动编队护航并观测 32 帧。</p>
       </template>
       <div v-if="result?.enabled" class="enemy-intent-result" role="status" aria-live="polite">
         <ol class="enemy-intent-pipeline" aria-label="意图识别阶段">
@@ -81,13 +135,16 @@ const stages = computed(() => ['编队准备', '轨迹观测', '模型判别',
         </ol>
         <strong>{{ statusLabel }}</strong>
         <template v-if="result.status === 'OBSERVING' || result.status === 'WAITING'">
-          <progress :value="Number(result.progress ?? 0)" max="100" aria-label="敌艇意图观测进度" />
-          <span>{{ result.observedFrames ?? 0 }}/{{ result.windowLength ?? 32 }} 帧</span>
+          <div class="enemy-intent-observation">
+            <progress :value="Number(result.progress ?? 0)" max="100" aria-label="敌艇意图观测进度" />
+            <span>{{ result.observedFrames ?? 0 }}/{{ result.windowLength ?? 32 }} 帧</span>
+          </div>
         </template>
         <template v-if="result.status === 'RECOGNIZED'">
           <div class="enemy-intent-recognized">{{ result.intentName }} <span>{{ (Number(result.confidence) * 100).toFixed(1) }}%</span></div>
-          <span>{{ responseStatus }}</span>
-          <small v-if="awaitingOperator">可在下方“语音控制”中输入或说出处置指令。</small>
+          <span v-if="importedResult">已观测 {{ result.observedFrames }}/{{ result.windowLength }} 帧</span>
+          <span>{{ intentResponseLabel(result) }}</span>
+          <small v-if="awaitingOperator">可展开下方语音与文本控制，输入或说出处置指令。</small>
           <div class="enemy-intent-probabilities">
             <div v-for="item in probabilities" :key="item.code" :class="{ winner: item.code === result.intent }">
               <span>{{ item.name }} {{ (item.value * 100).toFixed(1) }}%</span>
@@ -98,36 +155,87 @@ const stages = computed(() => ['编队准备', '轨迹观测', '模型判别',
           <small v-if="result.replayEnded">原轨迹已结束，处置继续</small>
         </template>
         <span v-if="result.status === 'ERROR'" class="enemy-intent-error">{{ result.error }}</span>
-        <small>数据来源：数据集演示回放 · 非实机在线识别</small>
+        <small class="trajectory-filename">{{ importedResult ? `数据来源：外部轨迹回放 · ${result.fileName}` : '数据来源：预设轨迹回放 · 非实机在线识别' }}</small>
       </div>
     </div>
-  </details>
+  </section>
 </template>
 
 <style scoped>
-.enemy-intent-panel { margin: 10px 0; border: 1px solid #315254; border-radius: 8px; background: #11282cd9; color: #d7eeed; }
-summary { padding: 11px 12px; cursor: pointer; font-size: 13px; font-weight: 600; }
-summary small { color: #9ebdbd; font-size: 10px; font-weight: 400; margin-left: 8px; }
-.enemy-intent-body { padding: 0 12px 12px; display: grid; gap: 9px; }
-label { display: grid; gap: 6px; font-size: 12px; }
-.enemy-intent-enable { display: flex; align-items: center; gap: 8px; }
-select { width: 100%; padding: 8px; border-radius: 5px; border: 1px solid #38575b; background: #173237; color: #e6f6f4; }
-input { accent-color: #6cddc2; }
+.enemy-intent-panel { min-width: 0; color: #d7eeed; }
+.enemy-intent-enable {
+  display: flex;
+  min-height: 34px;
+  padding: 5px 8px;
+  align-items: center;
+  justify-content: space-between;
+  gap: 5px;
+  border: 1px solid #1e444d;
+  border-radius: 6px;
+  background: #102930;
+  cursor: pointer;
+  font-weight: 600;
+}
+.intent-badge { display: inline-block; margin-left: 3px; padding: 0 5px; border-radius: 8px; background: #153d41; color: #7be1d1; font: 9px/1.6 Consolas, monospace; }
+.enemy-intent-enable input {
+  appearance: none;
+  position: relative;
+  flex: 0 0 28px;
+  width: 28px;
+  height: 16px;
+  margin: 0;
+  border: 1px solid #42616a;
+  border-radius: 999px;
+  background: #081c22;
+  cursor: inherit;
+}
+.enemy-intent-enable input::before {
+  content: '';
+  position: absolute;
+  inset: 2px auto 2px 2px;
+  aspect-ratio: 1;
+  border-radius: 50%;
+  background: #a4bdc2;
+}
+.enemy-intent-enable input:checked { border-color: #2dd4bf; background: #15635d; }
+.enemy-intent-enable input:checked::before { inset-inline: auto 2px; background: #a3fff0; }
+.enemy-intent-enable input:disabled { opacity: .55; cursor: not-allowed; }
+.enemy-intent-body { display: grid; gap: 8px; margin: 7px 0 0 4px; padding: 1px 0 2px 9px; border-inline-start: 2px solid #2dd4bf; }
+label { display: grid; gap: 4px; font-size: 11px; }
+select { box-sizing: border-box; width: 100%; min-width: 0; min-height: 30px; padding: 0 6px; border: 1px solid #1e444d; border-radius: 5px; background: #081c22; color: #e6f6f4; }
+.trajectory-source { min-width: 0; margin: 0; padding: 0; border: 0; }
+.trajectory-source legend { padding: 0 0 4px; font-size: 11px; }
+.trajectory-options { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 4px; padding: 3px; border: 1px solid #1e444d; border-radius: 7px; background: #081c22; }
+.trajectory-options label { position: relative; cursor: pointer; }
+.trajectory-options input { position: absolute; opacity: 0; }
+.trajectory-options label > span { display: grid; padding: 4px 2px; text-align: center; border: 1px solid transparent; border-radius: 4px; }
+.trajectory-options input:checked + span { border-color: #286b66; color: #a3fff0; background: #143b3e; }
+.trajectory-options input:focus-visible + span, .enemy-intent-enable input:focus-visible, select:focus-visible { outline: 2px solid #2dd4bf; outline-offset: 2px; }
+.trajectory-placeholder { display: grid; gap: 3px; padding: 7px; border: 1px dashed #37616b; border-radius: 5px; background: #0d2830; }
+.trajectory-placeholder strong { color: #b8e2de; font-size: 10px; }
+.trajectory-picker, .trajectory-reset { justify-self: start; padding: 4px 8px; border: 1px solid #286b66; border-radius: 4px; background: #143b3e; color: #d7eeed; font: inherit; cursor: pointer; }
+.trajectory-picker { position: relative; overflow: hidden; }
+.trajectory-picker input { position: absolute; inset: 0; width: 100%; opacity: 0; cursor: inherit; }
+.trajectory-picker:focus-within { outline: 2px solid #2dd4bf; outline-offset: 2px; }
+.trajectory-picker.disabled, .trajectory-reset:disabled { cursor: not-allowed; opacity: .55; }
+.trajectory-filename { overflow-wrap: anywhere; }
 p, small { margin: 0; color: #a6c1c1; font-size: 11px; line-height: 1.6; }
-.enemy-intent-note { color: #8faeb0; }
-.enemy-intent-result { display: grid; gap: 7px; padding-top: 9px; border-top: 1px solid #315254; font-size: 12px; }
-progress { width: 100%; accent-color: #6cddc2; }
-.enemy-intent-recognized { color: #83e3ce; font-size: 18px; }
-.enemy-intent-recognized span { font-size: 13px; margin-left: 8px; }
+.enemy-intent-result { display: grid; gap: 7px; padding: 8px; border: 1px solid #1e444d; border-radius: 6px; background: #081c22; font-size: 11px; }
+.enemy-intent-observation { display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: center; gap: 6px; font-variant-numeric: tabular-nums; }
+progress { width: 100%; height: 8px; accent-color: #2dd4bf; }
+.enemy-intent-recognized { display: flex; justify-content: space-between; align-items: center; gap: 5px; padding: 6px 8px; border: 1px solid #256c63; border-radius: 5px; background: #113b3c; color: #a3fff0; font-size: 15px; }
+.enemy-intent-recognized span { font-size: 12px; font-variant-numeric: tabular-nums; }
 .enemy-intent-probabilities { display: grid; gap: 7px; color: #a6c1c1; font-size: 10px; }
-.enemy-intent-probabilities>div { display: grid; gap: 4px; }
+.enemy-intent-probabilities>div { display: grid; grid-template-columns: 5.8em minmax(0, 1fr); align-items: center; gap: 5px; font-variant-numeric: tabular-nums; }
 .enemy-intent-probabilities .winner { color: #8bf2d7; }
 .probability-track { height: 4px; overflow: hidden; background: #23434b; border-radius: 4px; }
 .probability-track i { display: block; height: 100%; background: #5e8a9c; transition: width .6s ease; }
 .winner .probability-track i { background: #78e9ca; }
-.enemy-intent-pipeline { display: grid; grid-template-columns: repeat(4,1fr); margin: 0 0 7px; padding: 0; list-style: none; gap: 4px; }
-.enemy-intent-pipeline li { display: grid; gap: 5px; justify-items: center; color: #668e96; font-size: 9px; }
+.enemy-intent-pipeline { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); margin: 0 0 2px; padding: 0; list-style: none; gap: 3px; }
+.enemy-intent-pipeline li { position: relative; display: grid; gap: 4px; justify-items: center; text-align: center; color: #97b9bf; font-size: 9px; }
 .enemy-intent-pipeline i { display: grid; place-items: center; width: 21px; height: 21px; border: 1px solid #31525e; border-radius: 50%; font-style: normal; }
+.enemy-intent-pipeline li:not(:last-child)::after { content: ''; position: absolute; inset: 11px -50% auto 50%; margin-inline: 13px 10px; border-top: 1px solid #31525e; }
+.enemy-intent-pipeline .completed::after { border-color: #2dd4bf; }
 .enemy-intent-pipeline .completed { color: #91c6be; }
 .enemy-intent-pipeline .current { color: #a7ffe4; }
 .enemy-intent-pipeline .current i { border-color: #76e3c8; background: #1a4f48; box-shadow: 0 0 10px #72dfc525; }

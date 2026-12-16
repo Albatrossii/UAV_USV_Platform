@@ -52,4 +52,12 @@ function select(provider: VoiceSpeechProvider) {
 .picker-heading,.provider-details>div{display:flex;justify-content:space-between;align-items:center;gap:8px}.picker-heading strong{font-size:11px;font-weight:500}.picker-heading small{font-size:9px;color:#91aaa6}
 .provider-options{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1fr);gap:8px}.provider-options button{width:100%;min-width:0;padding:11px 10px;background:#0b2427;border:1px solid #2a4b4d;border-radius:7px;text-align:left;color:#cfe4df;cursor:pointer;font:inherit;transition:background .15s,border-color .15s}.provider-options button.selected{background:#163a33;border-color:#71dcbc}.provider-options button>span{display:flex;gap:6px;align-items:center;font-size:12px;white-space:nowrap}.provider-options button small{display:block;font-size:9px;color:#91b0a8;margin-top:5px}.provider-options i{margin-left:auto;flex:none;width:10px;height:10px;border:1px solid #587771;border-radius:50%}.provider-options .selected i{border:3px solid #71dcbc}.provider-options button:disabled{opacity:.55;cursor:not-allowed}.provider-options button:focus-visible{outline:2px solid #71dcbc;outline-offset:3px}
 .provider-details{display:grid;gap:7px;background:#081d20;padding:10px;border-radius:6px}.provider-details small{font-size:9px;color:#8eaaa5;overflow-wrap:anywhere}.provider-details small:last-child{text-align:right}.provider-status{font-size:9px;color:#a3b6b2}.provider-status.success{color:#7ae1b9}.provider-status.failed,.provider-error{color:#f1a39b}.provider-note,.provider-error{margin:0;font-size:9px;line-height:1.7}.provider-note{color:#92aaa5}
+.is-compact .speech-provider-picker { gap:6px; margin-bottom:0; }
+.is-compact .provider-options { gap:5px; }
+.is-compact .provider-options button { padding:6px; border-color:#1e444d; background:#102930; }
+.is-compact .provider-options button.selected { border-color:#2dd4bf; background:#123b3c; }
+.is-compact .provider-options button > span { gap:4px; font-size:11px; white-space:normal; }
+.is-compact .provider-options button > span svg, .is-compact .provider-options i { flex:none; width:11px; height:11px; }
+.is-compact .provider-options button small { margin-top:3px; }
+.is-compact .provider-details { gap:4px; padding:6px 7px; border:1px solid #1e444d; background:#081c22; }
 </style>
