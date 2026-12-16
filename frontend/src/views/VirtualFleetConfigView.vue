@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, nextTick, onActivated, onBeforeUnmount, onDeactivated, onMounted, provide, reactive, ref, watch } from 'vue'
+import { computed, nextTick, onActivated, onBeforeUnmount, onDeactivated, onMounted, provide, reactive, ref, shallowRef, watch } from 'vue'
 import {
   AudioLines,
   ChevronRight,
@@ -24,13 +24,15 @@ import CompactNodeViewBar from '@/components/monitoring/CompactNodeViewBar.vue'
 import CommandGroupSummary from '@/components/monitoring/CommandGroupSummary.vue'
 import EnemyIntentPanel, { type EnemyIntentConfig } from '@/components/monitoring/EnemyIntentPanel.vue'
 import EnemyIntentTelemetry from '@/components/monitoring/EnemyIntentTelemetry.vue'
-import { appendEnemyTracks, emptyEnemyTracks, intentNames, showsEnemyTracks } from '@/utils/enemyIntentPresentation'
+import { appendEnemyTracks, emptyEnemyTracks, importedReplayDemo, intentNames, showsEnemyTracks } from '@/utils/enemyIntentPresentation'
 import { nodeMonitoringKey, useNodeMonitoring } from '@/composables/useNodeMonitoring'
 import { buildNodeCommunicationRows } from '@/utils/nodeCommunication'
 import { ApiClientError } from '@/api/http'
 import { interpretVoiceText } from '@/api/voiceIntelligence'
 import { fetchVoiceContexts, createVoiceProposal, confirmVoiceProposal, fetchVoiceExecution } from '@/api/voiceControl'
 import VoiceP0ControlPanel from '@/components/voice/VoiceP0ControlPanel.vue'
+import ExperimentArchive from '@/components/voice/ExperimentArchive.vue'
+import { appendExperimentEvent } from '@/services/experimentArchive'
 import {
   simulationRuntime,
   enqueueTacticalNotices,
@@ -197,6 +199,7 @@ const algorithmPrepared = ref(restoredRuntime !== null)
 const registeredVoiceRunId = ref<number | null>(restoredRuntime?.state.runId ?? null)
 const algorithmPrepareError = ref('')
 const algorithmPreparing = ref(false)
+const missionStarting = ref(false)
 const missionActionMessage = ref('')
 const sceneSetupError = ref('')
 const webglExpanded = ref(false)
@@ -255,6 +258,16 @@ const enemyIntentConfig = ref<EnemyIntentConfig>((restoredIntentLocked ? null : 
   scenario: String(restoredEnemyIntent?.scenario ?? 'random'),
 })
 const importingEnemyTrajectory = ref(false)
+const sceneImportedTrajectory = shallowRef<EnemyIntentConfig['importedTrajectory']>()
+const selectedEnemyTrajectory = computed(() => isEscortAlgorithm.value && enemyIntentConfig.value.enabled
+  ? enemyIntentConfig.value.importedTrajectory : undefined)
+const enemyTrajectoryNeedsReload = computed(() => selectedEnemyTrajectory.value !== sceneImportedTrajectory.value
+  && isEscortAlgorithm.value)
+const enemyTrajectoryStartBlock = computed(() => {
+  if (importingEnemyTrajectory.value) return '正在读取轨迹文件，请稍候。'
+  if (enemyTrajectoryNeedsReload.value) return '轨迹来源已更改，请点击「生成场景」后再启动编队护航。'
+  return ''
+})
 if (forwardScoutEnabled.value) {
   enemyIntentConfig.value = { ...enemyIntentConfig.value, enabled: false }
   commandTargetCount.value = 1
@@ -604,6 +617,49 @@ const state = reactive(restoredRuntime?.state ?? {
 })
 watch(() => state.mission, mission => { simulationRuntime.missionState.value = mission }, { immediate: true, flush: 'sync' })
 
+const importedObservation = computed(() => {
+  const frame = currentAlgorithmFrame.value
+  const info = frame?.metrics.enemyIntent as Record<string, unknown> | undefined
+  if (frame?.runId !== state.runId || info?.enabled !== true || info.source !== 'IMPORTED_REPLAY') return ''
+  if (info.status === 'WAITING') return '等待编队就位'
+  const count = info.observedFrames
+  if (info.status !== 'OBSERVING' || info.windowLength !== 32 || typeof count !== 'number'
+    || !Number.isInteger(count) || count < 0 || count > 32) return ''
+  return count === 32 ? '观测完成 · 等待识别' : `轨迹观测 ${count}/32 帧`
+})
+const importedDemo = computed(() => {
+  const frame = currentAlgorithmFrame.value
+  return frame?.runId === state.runId ? importedReplayDemo(frame.metrics.enemyIntent) : null
+})
+watch([() => importedDemo.value ? currentAlgorithmFrame.value?.runId : undefined,
+  () => importedDemo.value?.ended === true], ([runId, ended], [previousRunId]) => {
+  const frame = currentAlgorithmFrame.value
+  const demo = importedDemo.value
+  if (!runId || !frame || !demo || !runtimeRecoveryUser || authStore.user?.username !== runtimeRecoveryUser) return
+  const at = new Date().toISOString()
+  if (runId !== previousRunId) {
+    appendExperimentEvent(runtimeRecoveryUser, runId, {
+      id: 'imported-replay-recognized', at,
+      kind: '外部轨迹识别结果已接收',
+      detail: { intent: demo.intentName, observedFrames: 32, sequence: frame.sequence, frameTimestamp: frame.timestamp },
+    })
+  }
+  if (runId !== previousRunId && !ended) {
+    appendExperimentEvent(runtimeRecoveryUser, runId, {
+      id: 'imported-replay-response', at,
+      kind: '应对提示开始显示',
+      detail: { intent: demo.intentName, response: demo.label, observedFrames: 32, sequence: frame.sequence, frameTimestamp: frame.timestamp },
+    })
+  }
+  if (ended) {
+    appendExperimentEvent(runtimeRecoveryUser, runId, {
+      id: 'imported-replay-complete', at,
+      kind: '外部轨迹回放结束',
+      detail: { replayedFrames: demo.progress?.current, sequence: frame.sequence, frameTimestamp: frame.timestamp },
+    })
+  }
+}, { immediate: true, flush: 'sync' })
+
 let runtimeRecoveryWriteTimer: number | undefined
 
 function clearRuntimeRecovery() {
@@ -698,12 +754,13 @@ const missionActionDisabled = computed(() => {
   if (
     ['RUNNING', 'COMPLETING', 'COMPLETED', 'FAILED', 'CANCELLED'].includes(state.mission)
     || !speedValid.value
-    || algorithmPreparing.value
+    || algorithmPreparing.value || missionStarting.value
   ) return true
   // Resuming uses the still-paused algorithm process. Unity can recover its
   // renderer independently and will catch up from the latest cached frame.
   if (state.mission === 'PAUSED') return !algorithmPrepared.value
-  return !unityReady.value || scenarioLoading.value || scenarioReadyRunId.value !== state.runId || forwardScoutModeMismatch.value
+  return !unityReady.value || scenarioLoading.value || scenarioReadyRunId.value !== state.runId
+    || forwardScoutModeMismatch.value || !!enemyTrajectoryStartBlock.value
 })
 const sceneSetupStatus = computed(() => {
   if (sceneSetupError.value) return sceneSetupError.value
@@ -1222,7 +1279,7 @@ function validateFleetCount(value: number) {
 }
 
 async function generateScenario() {
-  if (sceneLocked.value || scenarioLoading.value || importingEnemyTrajectory.value) return
+  if (sceneLocked.value || scenarioLoading.value || importingEnemyTrajectory.value || missionStarting.value) return
   // Every newly generated escort run uses the latest six-craft command profile,
   // including when restoring settings from an older session.
   if (isEscortAlgorithm.value) state.uavCount = state.usvCount = 3
@@ -1273,8 +1330,10 @@ async function generateScenario() {
   }), returnInfrastructure.value, fleetOriginEnu), returnInfrastructure.value, fleetOriginEnu)
   initialScenarioPoses.value = plannedScenarioPoses.value
   scenarioReadyRunId.value = null
+  sceneImportedTrajectory.value = undefined
   scenarioLoading.value = true
   const generationRunId = state.runId
+  const generationTrajectory = selectedEnemyTrajectory.value
 
   if (isEscortAlgorithm.value) {
     addLog(`authoritative escort preview pending: runId=${state.runId}`)
@@ -1292,9 +1351,12 @@ async function generateScenario() {
         ? [preparedFrame] : await fetchAlgorithmFrames(state.runId, 0)
       if (state.runId !== generationRunId) return
       const firstFrame = [...frames]
-        .filter(frame => frame.sequence > 0)
+        .filter(frame => frame.runId === generationRunId && frame.sequence > 0)
         .sort((left, right) => left.sequence - right.sequence)[0]
       if (!firstFrame) throw new Error('算法未返回初始帧')
+      if (generationTrajectory && !usesImportedEnemyTrajectory(firstFrame, generationTrajectory)) {
+        throw new Error(`算法未加载所选外部轨迹「${generationTrajectory.fileName}」。`)
+      }
       const adapted = adaptScenarioFrame(firstFrame, new Map())
       plannedScenarioPoses.value = [
         ...adapted.payload.vehicles.map(pose => ({ ...pose, deviceType: pose.deviceType ?? 'UAV' })),
@@ -1303,6 +1365,7 @@ async function generateScenario() {
       initialScenarioPoses.value = plannedScenarioPoses.value
       previousAlgorithmPoses = adapted.nextState
       currentAlgorithmFrame.value = firstFrame
+      sceneImportedTrajectory.value = generationTrajectory
       // Keep polling anchored at zero until mission start. The exact same
       // sequence-one coordinates are loaded into Unity now and re-applied as
       // an idempotent synchronization check before execution.
@@ -1477,8 +1540,14 @@ function handleEscortFrameKey(event: MessageEvent) {
 }
 
 async function startMission() {
+  if (missionStarting.value) return
   missionActionMessage.value = ''
   const resuming = state.mission === 'PAUSED'
+  const startRunId = state.runId
+  if (!resuming && enemyTrajectoryStartBlock.value) {
+    missionActionMessage.value = enemyTrajectoryStartBlock.value
+    return
+  }
   if (!resuming && forwardScoutModeMismatch.value) {
     missionActionMessage.value = '任务模式已切换，请重新生成场景。'
     return
@@ -1514,11 +1583,17 @@ async function startMission() {
     }
   }
   const initialFrameSynced = await synchronizeInitialAlgorithmFrame()
+  if (state.runId !== startRunId || missionStarting.value) return
   if (!initialFrameSynced) {
-    missionActionMessage.value = '算法首帧未返回，任务未启动，请稍后重试。'
+    missionActionMessage.value ||= '算法首帧未返回，任务未启动，请稍后重试。'
     addLog(`missionStart blocked: ${missionActionMessage.value}`)
     return
   }
+  if (!resuming && enemyTrajectoryStartBlock.value) {
+    missionActionMessage.value = enemyTrajectoryStartBlock.value
+    return
+  }
+  missionStarting.value = true
   try {
     await controlAlgorithmRun(state.runId, resuming ? 'resume' : 'start')
     state.mission = 'RUNNING'
@@ -1538,7 +1613,7 @@ async function startMission() {
       algorithmPrepared.value = false
       algorithmPreparePromise = null
       addLog(`algorithm process unavailable, rebuilding runId=${state.runId}`)
-      if (await prepareExternalAlgorithm()) {
+      if (await prepareExternalAlgorithm() && state.runId === startRunId) {
         const retryInitialFrameSynced = await synchronizeInitialAlgorithmFrame()
         if (!retryInitialFrameSynced) {
           addLog(`missionStart retry blocked: algorithm sequence=1 is not available`)
@@ -1563,6 +1638,8 @@ async function startMission() {
     }
     missionActionMessage.value = `启动失败：${message}`
     addLog(`missionStart failed: ${message}`)
+  } finally {
+    missionStarting.value = false
   }
 }
 
@@ -1645,6 +1722,7 @@ async function resetMission() {
   registeredVoiceRunId.value = null
   initialScenarioPoses.value = []
   scenarioReadyRunId.value = null
+  sceneImportedTrajectory.value = undefined
   scenarioLoading.value = false
   sceneSetupError.value = ''
   selectedDevice.value = ''
@@ -1709,15 +1787,27 @@ async function applyAlgorithmFrame(
   }
 }
 
+function usesImportedEnemyTrajectory(frame: AlgorithmRuntimeFrame, file: { fileName: string }) {
+  const intent = frame.metrics.enemyIntent as Record<string, unknown> | undefined
+  return intent?.source === 'IMPORTED_REPLAY' && intent.fileName === file.fileName
+}
+
 async function synchronizeInitialAlgorithmFrame(): Promise<boolean> {
+  const runId = state.runId
   try {
-    const frames = await fetchAlgorithmFrames(state.runId, 0)
+    const frames = await fetchAlgorithmFrames(runId, 0)
+    if (state.runId !== runId) return false
     const firstFrame = [...frames]
-      .filter(frame => frame.sequence > 0)
+      .filter(frame => frame.runId === runId && frame.sequence > 0)
       .sort((left, right) => right.sequence - left.sequence)[0]
 
     if (!firstFrame) {
       addLog(`algorithm initial frame unavailable: runId=${state.runId}`)
+      return false
+    }
+    const trajectory = sceneImportedTrajectory.value
+    if (trajectory && !usesImportedEnemyTrajectory(firstFrame, trajectory)) {
+      missionActionMessage.value = `当前算法未使用「${trajectory.fileName}」，请重新生成场景。`
       return false
     }
 
@@ -2179,8 +2269,12 @@ watch((): WorkspaceHeaderState => ({
                     </details>
                     <section v-if="isEscortAlgorithm" class="vf-extended-modes" aria-label="扩展任务模式">
                       <div class="vf-modes-heading"><h4>扩展任务模式（互斥可选）</h4><small>生成场景前配置</small></div>
-                      <EnemyIntentPanel v-model="enemyIntentConfig" :metrics="missionMetrics" :locked="sceneLocked || scenarioLoading"
+                      <EnemyIntentPanel v-model="enemyIntentConfig" :metrics="missionMetrics"
+                        :locked="sceneLocked || scenarioLoading || missionStarting"
+                        :trajectory-applied="!!selectedEnemyTrajectory && !enemyTrajectoryNeedsReload && scenarioReadyRunId === state.runId"
                         @importing="importingEnemyTrajectory = $event" />
+                      <ExperimentArchive v-if="runtimeRecoveryUser && (enemyIntentConfig.importedTrajectory || importedDemo)"
+                        :owner="runtimeRecoveryUser" />
                       <Teleport
                         v-if="expandedTrackLayer && props.active && !simulationRuntime.recovering.value"
                         :to="expandedTrackLayer"
@@ -2223,10 +2317,11 @@ watch((): WorkspaceHeaderState => ({
                     </p>
                     <p v-if="!speedValid" class="vf-error">速度超过协议上限，请修正后再开始任务。</p>
                     <p v-if="forwardScoutModeMismatch" class="vf-note" role="status">任务模式已切换，请重新生成场景。</p>
+                    <p v-if="enemyTrajectoryNeedsReload && !scenarioLoading" class="vf-note" role="status">{{ enemyTrajectoryStartBlock }}</p>
                     <p v-if="sceneSetupError" class="vf-error" role="status">{{ sceneSetupError }}</p>
                     <p v-if="missionActionMessage" class="vf-action-message" role="status">{{ missionActionMessage }}</p>
                     <div class="vf-actions">
-                      <button class="vf-button primary" type="button" :disabled="sceneLocked || !unityReady || scenarioLoading || importingEnemyTrajectory" @click="generateScenario">
+                      <button class="vf-button primary" type="button" :disabled="sceneLocked || !unityReady || scenarioLoading || importingEnemyTrajectory || missionStarting" @click="generateScenario">
                         <RefreshCw :size="15" /> 生成场景
                       </button>
                       <button class="vf-button" type="button" :disabled="!unityReady" @click="resetMission">
@@ -2334,7 +2429,7 @@ watch((): WorkspaceHeaderState => ({
           <div v-if="sceneSetupStatus" class="vf-scene-status" :class="{ error: sceneSetupError }" role="status">
             <span>{{ sceneSetupStatus }}</span>
             <button v-if="sceneSetupError && unityReady && !recoveringScene" type="button"
-              class="vf-button" :disabled="sceneLocked || scenarioLoading || importingEnemyTrajectory" @click="generateScenario">重新生成</button>
+              class="vf-button" :disabled="sceneLocked || scenarioLoading || importingEnemyTrajectory || missionStarting" @click="generateScenario">重新生成</button>
           </div>
           </div>
           </Teleport>
@@ -2348,7 +2443,19 @@ watch((): WorkspaceHeaderState => ({
             <div class="vf-unity-stage" data-simulation-viewport></div>
             <CommandGroupSummary :metrics="missionMetrics" />
             <div class="vf-live-strip">
-            <span><i></i>阶段 <strong>{{ missionPhaseLabel }}</strong></span>
+            <span v-if="importedDemo" class="vf-imported-replay" :data-appearance="importedDemo.ended ? 'complete' : importedDemo.appearance">
+              <span role="status" class="vf-imported-replay-status">
+                <i aria-hidden="true"></i>
+                <strong>{{ importedDemo.ended ? '轨迹回放已结束' : '已识别 · ' + importedDemo.intentName }}</strong>
+                <span>应对提示 · {{ importedDemo.label }}</span>
+              </span>
+              <span v-if="importedDemo.progress" class="vf-imported-replay-progress">
+                {{ !importedDemo.ended && state.mission === 'PAUSED' ? '已暂停' : '回放' }}
+                {{ importedDemo.progress.current }}/{{ importedDemo.progress.total }} 帧
+              </span>
+              <span v-else-if="!importedDemo.ended">已观测 32/32 帧</span>
+            </span>
+            <span v-else><i></i>阶段 <strong>{{ importedObservation || missionPhaseLabel }}</strong></span>
             <span>可见目标 <strong>{{ visibleTargetCount }}</strong></span>
             <span v-if="isCaptureAlgorithm">行动距离 <strong>{{ Number(missionMetrics.targetTravelDistanceM ?? 0).toFixed(0) }} m</strong></span>
             <span v-else>已捕获 <strong>{{ Number(missionMetrics.capturedThreatCount ?? 0) }}/{{ scenarioPlan.threatCount }}</strong></span>
@@ -2668,6 +2775,14 @@ watch((): WorkspaceHeaderState => ({
 .vf-live-strip { display: flex; min-height: 34px; padding: 0 13px; align-items: center; flex-wrap: wrap; gap: 8px 18px; color: #7ea7a5; background: #06191f; border-top: 1px solid rgba(108,228,213,.16); border-bottom: 1px solid rgba(108,228,213,.1); font-size: 10px; }
 .vf-live-strip span { display: inline-flex; align-items: center; gap: 5px; }
 .vf-live-strip strong { color: #eafffb; font-size: 11px; }
+.vf-live-strip .vf-imported-replay { --replay-accent: #80efda; gap: 10px; color: #b6d6d4; white-space: nowrap; }
+.vf-imported-replay[data-appearance="guard"] { --replay-accent: #ffcf72; }
+.vf-imported-replay[data-appearance="capture"] { --replay-accent: #ffb1ba; }
+.vf-imported-replay[data-appearance="complete"] { --replay-accent: #9df0b5; }
+.vf-imported-replay .vf-imported-replay-status { gap: 7px; }
+.vf-imported-replay .vf-imported-replay-status i { flex: none; background: var(--replay-accent); box-shadow: none; }
+.vf-imported-replay .vf-imported-replay-status strong { color: var(--replay-accent); }
+.vf-imported-replay-progress { padding-inline-start: 10px; border-inline-start: 1px solid #31525a; font-variant-numeric: tabular-nums; }
 .vf-command-actions { grid-area: commands; }
 .vf-camera-actions { grid-area: cameras; justify-self: end; flex-wrap: wrap; justify-content: flex-end; }
 .vf-command-actions, .vf-camera-actions { display: flex; align-items: center; gap: 7px; }

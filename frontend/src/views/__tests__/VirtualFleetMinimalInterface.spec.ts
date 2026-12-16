@@ -7,7 +7,7 @@ import ConsoleLayout from '@/components/layout/ConsoleLayout.vue'
 import VoiceP0ControlPanel from '@/components/voice/VoiceP0ControlPanel.vue'
 import CompactNodeViewBar from '@/components/monitoring/CompactNodeViewBar.vue'
 import { simulationRuntime } from '@/composables/simulationRuntime'
-import { appendExperimentFrame, archiveError } from '@/services/experimentArchive'
+import { appendExperimentEvent, appendExperimentFrame, archiveError } from '@/services/experimentArchive'
 import { useAuthStore } from '@/stores/auth'
 import { useUnityBridgeStore } from '@/stores/unityBridge'
 import { controlAlgorithmRun, prepareAlgorithmRun, setSimulationPlaybackRate } from '@/api/algorithm'
@@ -801,6 +801,68 @@ describe('VirtualFleetConfigView minimal simulation interface', () => {
     await view.wrapper.get('.trajectory-reset').trigger('click')
     expect(view.setup.buildAlgorithmPrepareConfig([]).enemyIntent?.importedTrajectory).toBeUndefined()
     expect(view.wrapper.get('[aria-label="预设轨迹选择"]').attributes('disabled')).toBeUndefined()
+  })
+
+  it('displays and records the imported response once after frame 32 without issuing a command', async () => {
+    const { wrapper, setup, postToUnity } = await createView()
+    setup.state.algorithm = 'ESCORT_GUARD'
+    const replayFrame = (sequence: number, observedFrames: number, source = 'IMPORTED_REPLAY', replayEnded = false) => {
+      const sample = frame(sequence)
+      sample.algorithmCode = 'ESCORT_GUARD'
+      sample.metrics.enemyIntent = {
+        enabled: true, source, status: 'RECOGNIZED', observedFrames, windowLength: 32,
+        replayEnded, replayedFrames: replayEnded ? 64 : observedFrames, totalReplayFrames: 64,
+        intent: 'assembly', intentName: '集结', confidence: .9,
+      }
+      return sample
+    }
+
+    await setup.applyAlgorithmFrame(replayFrame(1, 32, 'DATASET_REPLAY'))
+    const observing = replayFrame(2, 31)
+    Object.assign(observing.metrics.enemyIntent as object, { status: 'OBSERVING' })
+    await setup.applyAlgorithmFrame(observing)
+    await flushPromises()
+    expect(wrapper.get('.vf-live-strip').text()).toContain('轨迹观测 31/32 帧')
+    expect(wrapper.find('.enemy-intent-demo').exists()).toBe(false)
+    expect(wrapper.find('.vf-imported-replay').exists()).toBe(false)
+    expect(appendExperimentEvent).not.toHaveBeenCalled()
+
+    postToUnity.mockClear()
+    await setup.applyAlgorithmFrame(replayFrame(3, 32))
+    await setup.applyAlgorithmFrame(replayFrame(4, 32))
+    await flushPromises()
+    expect(appendExperimentEvent).toHaveBeenCalledTimes(2)
+    expect(appendExperimentEvent).toHaveBeenNthCalledWith(1, 'admin', 7001, expect.objectContaining({
+      id: 'imported-replay-recognized', at: expect.any(String),
+      detail: { intent: '集结', observedFrames: 32, sequence: 3, frameTimestamp: expect.any(Number) },
+    }))
+    expect(appendExperimentEvent).toHaveBeenNthCalledWith(2, 'admin', 7001, expect.objectContaining({
+      id: 'imported-replay-response', kind: '应对提示开始显示', at: expect.any(String),
+      detail: { intent: '集结', response: '继续护航监视', observedFrames: 32, sequence: 3, frameTimestamp: expect.any(Number) },
+    }))
+    expect(wrapper.get('[data-test="experiment-archive"]').text()).toContain('实验记录')
+    expect(controlAlgorithmRun).not.toHaveBeenCalled()
+    expect(postToUnity.mock.calls.map(([type]) => type)).toEqual(['applyPoseBatch', 'applyPoseBatch'])
+
+    const replayStatus = wrapper.get('.vf-live-strip .vf-imported-replay')
+    expect(wrapper.get('[data-simulation-viewport]').element.contains(replayStatus.element)).toBe(false)
+    expect(replayStatus.text()).toContain('继续护航监视')
+    expect(replayStatus.get('.vf-imported-replay-progress').text()).toContain('32/64 帧')
+    expect(replayStatus.text()).not.toContain('轨迹回放已结束')
+
+    setup.currentAlgorithmFrame = replayFrame(5, 32, 'IMPORTED_REPLAY', true)
+    await flushPromises()
+    expect(replayStatus.text()).toContain('轨迹回放已结束')
+    expect(replayStatus.get('.vf-imported-replay-progress').text()).toContain('64/64 帧')
+    expect(appendExperimentEvent).toHaveBeenLastCalledWith('admin', 7001, expect.objectContaining({
+      id: 'imported-replay-complete', kind: '外部轨迹回放结束', at: expect.any(String),
+      detail: { replayedFrames: 64, sequence: 5, frameTimestamp: expect.any(Number) },
+    }))
+    setup.currentAlgorithmFrame = replayFrame(6, 32, 'IMPORTED_REPLAY', true)
+    expect(appendExperimentEvent).toHaveBeenCalledTimes(3)
+    setup.currentAlgorithmFrame = null
+    await flushPromises()
+    expect(wrapper.find('.vf-imported-replay').exists()).toBe(false)
   })
 
   it('remembers the chosen intent sample without depending on a recoverable algorithm frame', async () => {

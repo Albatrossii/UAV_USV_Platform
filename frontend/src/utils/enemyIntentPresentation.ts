@@ -20,6 +20,34 @@ export function stagedIntentResponseLabel(result: Record<string, unknown> | unde
       return ''
   }
 }
+
+const escortDemo = { appearance: 'escort', label: '继续护航监视' } as const
+const guardDemo = { appearance: 'guard', label: '守卫演示' } as const
+const importedReplayDemos = new Map<string, { appearance: 'escort' | 'guard' | 'capture'; label: string }>([
+  ['assembly', escortDemo],
+  ['surveillance', escortDemo],
+  ['tracking', guardDemo],
+  ['evasion', guardDemo],
+  ['strike', { appearance: 'capture', label: '围捕演示' }],
+])
+
+/** Local display state for the imported replay. The result contains no runtime command. */
+export function importedReplayDemo(value: unknown) {
+  if (!value || typeof value !== 'object') return null
+  const result = value as Record<string, unknown>
+  if (result.enabled !== true || result.source !== 'IMPORTED_REPLAY' || result.status !== 'RECOGNIZED'
+    || result.observedFrames !== 32 || result.windowLength !== 32 || typeof result.intent !== 'string') return null
+  const intent = result.intent
+  const demo = importedReplayDemos.get(intent)
+  if (!demo) return null
+  const { replayedFrames, totalReplayFrames } = result
+  const progress = typeof replayedFrames === 'number' && Number.isSafeInteger(replayedFrames)
+    && typeof totalReplayFrames === 'number' && Number.isSafeInteger(totalReplayFrames)
+    && totalReplayFrames >= 32 && replayedFrames >= 32 && replayedFrames <= totalReplayFrames
+    ? { current: replayedFrames, total: totalReplayFrames } : null
+  return { ...demo, intent, intentName: intentNames[intent], ended: result.replayEnded === true, progress }
+}
+
 export function intentProbabilities(value: unknown) {
   const record = value && typeof value === 'object' ? value as Record<string, unknown> : {}
   return Object.entries(intentNames).map(([code, name]) => ({

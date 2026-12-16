@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { computed, ref } from 'vue'
-import { intentNames, intentProbabilities, stagedIntentResponseLabel } from '@/utils/enemyIntentPresentation'
+import { importedReplayDemo, intentNames, intentProbabilities, stagedIntentResponseLabel } from '@/utils/enemyIntentPresentation'
 import { readImportedEnemyTrajectory, type ImportedEnemyTrajectory } from '@/utils/importedEnemyTrajectory'
 
 export interface EnemyIntentConfig {
@@ -13,6 +13,7 @@ const props = defineProps<{
   modelValue: EnemyIntentConfig
   metrics?: Record<string, unknown>
   locked?: boolean
+  trajectoryApplied?: boolean
 }>()
 const emit = defineEmits<{
   'update:modelValue': [value: EnemyIntentConfig]
@@ -23,6 +24,7 @@ function update(patch: Partial<EnemyIntentConfig>) {
 }
 const result = computed(() => props.metrics?.enemyIntent as Record<string, unknown> | undefined)
 const importedResult = computed(() => result.value?.source === 'IMPORTED_REPLAY')
+const replayDemo = computed(() => importedReplayDemo(result.value))
 const importError = ref('')
 const importing = ref(false)
 
@@ -70,12 +72,11 @@ const responseStatus = computed(() => {
 const probabilities = computed(() => intentProbabilities(result.value?.probabilities))
 const names = intentNames
 const trajectorySource = ref<'preset' | 'sensor'>('preset')
-const pipelineStage = computed(() => result.value?.status === 'RECOGNIZED'
-  ? importedResult.value ? 2 : 3
-  : result.value?.status === 'OBSERVING' ? 1 : 0)
-const stages = computed(() => importedResult.value
-  ? ['编队准备', '轨迹观测', '模型判别']
-  : ['编队准备', '轨迹观测', '模型判别', '策略响应'])
+const pipelineStage = computed(() => {
+  if (result.value?.status === 'RECOGNIZED') return importedResult.value && !replayDemo.value ? 2 : 3
+  return result.value?.status === 'OBSERVING' ? 1 : 0
+})
+const stages = computed(() => ['编队准备', '轨迹观测', '模型判别', importedResult.value ? '应对演示' : '策略响应'])
 </script>
 
 <template>
@@ -113,14 +114,18 @@ const stages = computed(() => importedResult.value
           <div class="trajectory-placeholder">
             <label>
               <strong>外部轨迹导入（CSV / JSON）</strong>
-              <input class="trajectory-file" type="file" accept=".csv,.json" :disabled="locked || importing"
-                @change="importTrajectory">
+              <span class="trajectory-picker" :class="{ disabled: locked || importing }">
+                选择文件
+                <input type="file" accept=".csv,.json" aria-label="选择外部轨迹文件" :disabled="locked || importing"
+                  @change="importTrajectory">
+              </span>
             </label>
             <small v-if="importing" role="status">正在读取轨迹…</small>
             <small v-if="importError" class="enemy-intent-error" role="alert">{{ importError }}</small>
             <template v-if="modelValue.importedTrajectory">
               <small class="trajectory-filename">{{ modelValue.importedTrajectory.fileName }} · {{ modelValue.importedTrajectory.frames.length }} 帧</small>
-              <small>本次场景使用此文件进行仿真回放和识别。</small>
+              <small class="trajectory-application" aria-live="polite">{{ trajectoryApplied
+                ? '当前场景已应用此轨迹。' : '文件已读取，生成场景后生效。' }}</small>
               <button type="button" class="trajectory-reset" :disabled="locked || importing" @click="usePresetTrajectory">恢复预设轨迹</button>
             </template>
             <small v-else>使用同一平面坐标系，坐标单位为米，时间单位为秒。</small>
@@ -129,7 +134,7 @@ const stages = computed(() => importedResult.value
         </template>
         <p v-else class="trajectory-placeholder">
           <strong>实时轨迹感知 · 接入预览</strong>
-          <span>雷达、光电与 AIS 可提供连续观测轨迹。当前仿真使用{{ modelValue.importedTrajectory ? '已导入的外部轨迹' : '已选的预设轨迹' }}。</span>
+          <span>雷达、光电与 AIS 可提供连续观测轨迹。</span>
         </p>
         <p>两艘敌艇共享编队意图。配置后生成场景，启动编队护航并观测 32 帧。</p>
       </template>
@@ -151,6 +156,7 @@ const stages = computed(() => importedResult.value
           <div class="enemy-intent-recognized">{{ result.intentName }} <span>{{ (Number(result.confidence) * 100).toFixed(1) }}%</span></div>
           <span v-if="importedResult">已观测 {{ result.observedFrames }}/{{ result.windowLength }} 帧</span>
           <span v-else>{{ responseStatus }}</span>
+          <strong v-if="replayDemo" class="enemy-intent-demo">{{ replayDemo.label }}</strong>
           <small v-if="!importedResult && awaitingOperator">可展开下方语音与文本控制，输入或说出处置指令。</small>
           <div class="enemy-intent-probabilities">
             <div v-for="item in probabilities" :key="item.code" :class="{ winner: item.code === result.intent }">
@@ -159,9 +165,10 @@ const stages = computed(() => importedResult.value
             </div>
           </div>
           <small v-if="probabilities[0] && probabilities[1] && probabilities[0].value - probabilities[1].value < .1">前两类概率接近，请结合轨迹观察。</small>
-          <small v-if="result.replayEnded">{{ importedResult ? '轨迹回放已结束' : '原轨迹已结束，处置继续' }}</small>
+          <small v-if="!importedResult && result.replayEnded">原轨迹已结束，处置继续</small>
         </template>
         <span v-if="result.status === 'ERROR'" class="enemy-intent-error">{{ result.error }}</span>
+        <strong v-if="importedResult && result.replayEnded" class="enemy-intent-demo">本次轨迹演示已完成</strong>
         <small class="trajectory-filename">{{ importedResult ? `数据来源：外部轨迹回放 · ${result.fileName}` : '数据来源：预设轨迹回放 · 非实机在线识别' }}</small>
       </div>
     </div>
@@ -220,10 +227,11 @@ select { box-sizing: border-box; width: 100%; min-width: 0; min-height: 30px; pa
 .trajectory-options input:focus-visible + span, .enemy-intent-enable input:focus-visible, select:focus-visible { outline: 2px solid #2dd4bf; outline-offset: 2px; }
 .trajectory-placeholder { display: grid; gap: 3px; padding: 7px; border: 1px dashed #37616b; border-radius: 5px; background: #0d2830; }
 .trajectory-placeholder strong { color: #b8e2de; font-size: 10px; }
-.trajectory-file, .trajectory-reset { min-width: 0; max-width: 100%; color: #e6f6f4; font: inherit; }
-.trajectory-file::file-selector-button, .trajectory-reset { padding: 4px 8px; border: 1px solid #286b66; border-radius: 4px; background: #143b3e; color: #d7eeed; }
-.trajectory-reset { justify-self: start; cursor: pointer; }
-.trajectory-reset:disabled { cursor: not-allowed; opacity: .55; }
+.trajectory-picker, .trajectory-reset { justify-self: start; padding: 4px 8px; border: 1px solid #286b66; border-radius: 4px; background: #143b3e; color: #d7eeed; font: inherit; cursor: pointer; }
+.trajectory-picker { position: relative; overflow: hidden; }
+.trajectory-picker input { position: absolute; inset: 0; width: 100%; opacity: 0; cursor: inherit; }
+.trajectory-picker:focus-within { outline: 2px solid #2dd4bf; outline-offset: 2px; }
+.trajectory-picker.disabled, .trajectory-reset:disabled { cursor: not-allowed; opacity: .55; }
 .trajectory-filename { overflow-wrap: anywhere; }
 p, small { margin: 0; color: #a6c1c1; font-size: 11px; line-height: 1.6; }
 .enemy-intent-result { display: grid; gap: 7px; padding: 8px; border: 1px solid #1e444d; border-radius: 6px; background: #081c22; font-size: 11px; }
@@ -231,6 +239,7 @@ p, small { margin: 0; color: #a6c1c1; font-size: 11px; line-height: 1.6; }
 progress { width: 100%; height: 8px; accent-color: #2dd4bf; }
 .enemy-intent-recognized { display: flex; justify-content: space-between; align-items: center; gap: 5px; padding: 6px 8px; border: 1px solid #256c63; border-radius: 5px; background: #113b3c; color: #a3fff0; font-size: 15px; }
 .enemy-intent-recognized span { font-size: 12px; font-variant-numeric: tabular-nums; }
+.enemy-intent-demo { color: #9ce8db; }
 .enemy-intent-probabilities { display: grid; gap: 7px; color: #a6c1c1; font-size: 10px; }
 .enemy-intent-probabilities>div { display: grid; grid-template-columns: 5.8em minmax(0, 1fr); align-items: center; gap: 5px; font-variant-numeric: tabular-nums; }
 .enemy-intent-probabilities .winner { color: #8bf2d7; }

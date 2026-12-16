@@ -11,6 +11,7 @@ import numpy as np
 
 from app.adapters.command_escort import CommandEscortAdapter
 from app.intent.enemy_pair import PairIntentRecognizer, RESPONSE_ACTIONS
+from app.navigation.safety import SceneSafetyFilter
 from app.navigation.usv_return import NativeReturnPlanner
 from app.vendor.intent_20261117 import GBCSSFLA as source
 
@@ -212,6 +213,15 @@ class IntentEscortAdapter(CommandEscortAdapter):
         replay = self.sim.replay
         water = NativeReturnPlanner(self.config)
         center = self.native_origin[:2]
+        imported = self.imported_file_name is not None
+        if imported:
+            # The water grid's standard USV clearance alone does not cover
+            # Unity's larger target models or the surface craft in its preview.
+            safety = SceneSafetyFilter()
+            kinds = ("THREAT_TARGET", "THREAT_TARGET", "ESCORT_TARGET")
+            occupied_surface = [*self.berth_layout.berth_positions,
+                                *(self.to_scene(platform.position)[:2]
+                                  for platform in self.sim.platforms if platform.kind == "USV")]
         angles = [0, *(sign * angle for angle in range(5, 180, 5) for sign in (1, -1)), 180]
         for angle in angles:
             theta = np.deg2rad(angle)
@@ -220,6 +230,13 @@ class IntentEscortAdapter(CommandEscortAdapter):
             enemy = (replay["enemy"] - center) @ rotation.T + center
             own = (replay["own"] - center) @ rotation.T + center
             tracks = [*enemy.transpose(1, 0, 2), own]
+            if imported:
+                starts = [((track[0] - center) * self.scale + self.scene_origin[:2]).tolist() for track in tracks]
+                if not all(water.hull_clear(start, safety.radius_for(kind) + safety.clearance_margin)
+                           and all(math.dist(start, position) >= safety.required_separation(kind, "USV")
+                                   for position in occupied_surface)
+                           for kind, start in zip(kinds, starts)):
+                    continue
             if not self._tracks_in_water(water, tracks):
                 continue
             replay["enemy"] = enemy
@@ -322,4 +339,11 @@ class IntentEscortAdapter(CommandEscortAdapter):
                     if strike_stage == "GUARDING" else 0,
                 "captureStartError": sim.strike_capture_error,
             })
+        if imported:
+            replay_time = sim.replay["time"]
+            frame.metrics["enemyIntent"].update(
+                replayedFrames=0 if sim.observation_status == "WAITING" else int(
+                    np.searchsorted(replay_time, sim.replay["elapsed"], side="right")),
+                totalReplayFrames=len(replay_time),
+            )
         return frame

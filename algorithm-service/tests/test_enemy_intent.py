@@ -12,6 +12,7 @@ from app.intent.enemy_pair import ASSET_ROOT, PairIntentRecognizer
 from app.vendor.intent_20261117 import GBCSSFLA as supplied
 from app.vendor.intent_20261117 import double_45_transformer as model_source
 from runner import build_adapter, start_escort_for_run
+from app.navigation.safety import SceneSafetyFilter
 from app.navigation.usv_return import NativeReturnPlanner
 from test_shore_departure import shore_config
 
@@ -89,6 +90,9 @@ def test_imported_replay_waits_for_formation_and_classifies_the_moving_window(im
     initial = positions(first)
     assert len(initial) == 2
     assert first.metrics["enemyIntent"]["fileName"] == imported_trajectory["fileName"]
+    assert first.metrics["enemyIntent"]["replayedFrames"] == 0
+    total = len(imported_trajectory["frames"])
+    assert first.metrics["enemyIntent"]["totalReplayFrames"] == total
     start_escort_for_run(adapter, "START")
     adapter.set_mission_active(True)
     observed_counts = []
@@ -122,6 +126,17 @@ def test_imported_replay_waits_for_formation_and_classifies_the_moving_window(im
     assert info["source"] == "IMPORTED_REPLAY"
     assert not info["pendingAction"]
     assert info["intent"] == adapter.base.recognizer.classify_window(adapter.base.input_rows)["intent"]
+    assert info["replayedFrames"] == 32
+    assert not info["replayEnded"]
+    previous = 32
+    for _ in range(2500):
+        info = adapter.step().metrics["enemyIntent"]
+        assert previous <= info["replayedFrames"] <= total
+        previous = info["replayedFrames"]
+        if info["replayEnded"]:
+            break
+    assert info["replayEnded"]
+    assert info["replayedFrames"] == total
 
 
 def test_import_rejects_missing_reference_or_an_incomplete_window(recognizer, imported_trajectory):
@@ -131,6 +146,36 @@ def test_import_rejects_missing_reference_or_an_incomplete_window(recognizer, im
     del frames[0]["reference_x"]
     with pytest.raises(ValueError, match="reference_x"):
         recognizer.import_frames(imported_trajectory)
+
+
+@pytest.mark.parametrize("scenario", ["tracking", "strike"])
+def test_imported_replay_initial_hulls_clear_shore_and_preview_boats(scenario, recognizer):
+    _, rows = recognizer.select_session(scenario)
+    first, second = [boat.sort_values("frame_index").itertuples(index=False)
+                     for _, boat in rows.groupby("usv_id", sort=True)]
+    frames = [{
+        "timestamp": a.timestamp, "boat_1_x": a.pos_x, "boat_1_y": a.pos_y,
+        "boat_2_x": b.pos_x, "boat_2_y": b.pos_y,
+        "reference_x": a.target_0_pos_x, "reference_y": a.target_0_pos_y,
+    } for a, b in zip(first, second, strict=True)]
+    config = shore_config(
+        escortStartAtBerth=True, standaloneVirtualSimulation=True,
+        algorithmCommandProfile="escort-20261027", threatCount=2, previewEnabled=True,
+        enemyIntent={"enabled": True, "mode": "manual",
+                     "importedTrajectory": {"fileName": "original-test.csv", "frames": frames}},
+    )
+    adapter = build_adapter("ESCORT_GUARD", 1, config)
+    frame = adapter.step()
+    water = NativeReturnPlanner(config)
+    safety = SceneSafetyFilter()
+    targets = [target for target in frame.targets if target.type == "THREAT_TARGET"]
+    assert len(targets) == 2
+    for target in targets:
+        position = (target.x, target.y)
+        assert water.hull_clear(position, safety.radius_for(target.type) + safety.clearance_margin)
+        for agent in frame.agents:
+            if agent.type == "USV":
+                assert math.dist(position, (agent.x, agent.y)) >= safety.required_separation(target.type, agent.type)
 
 
 def make(mode="manual", scenario="strike"):
