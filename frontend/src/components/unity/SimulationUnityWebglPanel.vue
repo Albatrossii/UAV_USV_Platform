@@ -14,7 +14,7 @@ import type { UnityPresentationOutgoing } from '@/types/voiceControl'
 
 const RUNTIME_SCOPE = 'VIRTUAL_FLEET' as const
 const RUNTIME_INSTANCE_ID = 'virtual-fleet-unity-01'
-const WEBGL_SOURCE = '/unity-virtual-fleet/index.html?embedded=1&build=20261219-escort-story'
+const WEBGL_SOURCE = '/unity-virtual-fleet/index.html?embedded=1&build=20261219-p1-ea05cb3'
 
 const emit = defineEmits<{
   unityReady: []
