@@ -33,15 +33,31 @@ def test_native_escort_departure_and_contact_reveal(seed):
     for _ in range(1800):
         prev, frame = frame, a.step()
         own = frame.targets[0]
+        if ticks == 0:
+            assert frame.metrics["startupState"] == "forming"
+            assert math.hypot(own.x-prev.targets[0].x, own.y-prev.targets[0].y) > 1e-5
         if math.hypot(own.x-prev.targets[0].x, own.y-prev.targets[0].y) > 1e-5:
             ticks += 1
         if ticks == 50:
             a.set_mission_active(False)
             for _ in range(12):
-                assert a.step().metrics["visibleThreatCount"] == 0
+                paused = a.step()
+                assert paused.metrics["visibleThreatCount"] == 0
+                assert (paused.targets[0].x, paused.targets[0].y) == (own.x, own.y)
             a.set_mission_active(True)
         if ticks == 100:
             assert all(t.visible and math.hypot(t.x-own.x, t.y-own.y) > 100 for t in frame.targets[1:])
+            if seed == 42:
+                for _ in range(1500):
+                    frame = a.step()
+                    if frame.metrics["startupState"] == "active":
+                        break
+                assert frame.metrics["startupState"] == "active"
+                start = frame.targets[0]
+                for _ in range(50):
+                    frame = a.step()
+                end = frame.targets[0]
+                assert math.hypot(end.x-start.x, end.y-start.y) > 1
             return
         assert not any(t.visible for t in frame.targets[1:])
     pytest.fail(f"Convoy failed to depart: {frame.phase}, moving ticks={ticks}")

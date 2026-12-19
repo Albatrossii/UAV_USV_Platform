@@ -328,9 +328,17 @@ class CommandEscortAdapter(AlgorithmAdapter):
         if (self.mission_active or getattr(self.sim, "startup_state", None) == "standby") and not self.unavailable:
             self._step_previous = self._scene_bodies()
             self._safety_applied = False
+            # Move before computing formation slots so escorts join a moving
+            # vessel. The native active phase already advances it once per tick.
+            forming = self._shore_slots and self.mission_active and self.sim.startup_state == "forming"
+            if forming:
+                self.sim._move_own_target()
             self.sim.step()
+            if forming:
+                self.sim.last_message = ("护航目标航行中，编队正在集结" if self.sim.startup_state == "forming"
+                                         else "护航队形已完成，继续航行")
             self._apply_scene_safety()
-            if self._shore_slots and self.mission_active and self.sim.startup_state == "active":
+            if self._shore_slots and self.mission_active and self.sim.startup_state in ("forming", "active"):
                 before = self._step_previous["PROTECTED-001"][1]
                 after = self.to_scene(self.sim.own_position)
                 if math.dist(before[:2], after[:2]) > 1e-5:
