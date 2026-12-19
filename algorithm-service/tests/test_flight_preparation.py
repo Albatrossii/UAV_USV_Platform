@@ -5,6 +5,47 @@ from runner import build_adapter
 
 PROFILE = "escort-20261027"
 
+@pytest.mark.parametrize("seed", [1, 42, 99])
+def test_native_escort_departure_and_contact_reveal(seed):
+    from test_shore_departure import shore_config
+    config = shore_config(algorithmCommandProfile=PROFILE, escortStartAtBerth=True,
+                          threatCount=2, seed=seed, previewEnabled=True)
+    a = build_adapter("ESCORT_GUARD", 1, config)
+    a.set_mission_active(False)
+    frame = a.step()
+    slots = {s["deviceCode"]: s for s in config["returnInfrastructure"]["slots"]}
+    for agent in frame.agents:
+        slot = slots[agent.code]
+        assert (agent.x, agent.y, agent.z) == pytest.approx(tuple(slot[k] for k in ("eastM","northM","upM")))
+        assert agent.status == "PARKED"
+    assert frame.metrics["visibleThreatCount"] == 0
+    a.execute_preset(21, PROFILE)
+    for _ in range(8):
+        frame = a.step()
+    assert next(p.z for p in frame.agents if p.code == "UAV-001") > slots["UAV-001"]["upM"]
+    a.execute_preset(23, PROFILE)
+    for _ in range(12):
+        frame = a.step()
+    assert all(p.status == "PARKED" for p in frame.agents)
+    a.base.start_escort()
+    a.set_mission_active(True)
+    ticks = 0
+    for _ in range(1800):
+        prev, frame = frame, a.step()
+        own = frame.targets[0]
+        if math.hypot(own.x-prev.targets[0].x, own.y-prev.targets[0].y) > 1e-5:
+            ticks += 1
+        if ticks == 50:
+            a.set_mission_active(False)
+            for _ in range(12):
+                assert a.step().metrics["visibleThreatCount"] == 0
+            a.set_mission_active(True)
+        if ticks == 100:
+            assert all(t.visible and math.hypot(t.x-own.x, t.y-own.y) > 100 for t in frame.targets[1:])
+            return
+        assert not any(t.visible for t in frame.targets[1:])
+    pytest.fail(f"Convoy failed to depart: {frame.phase}, moving ticks={ticks}")
+
 def make(seed=42):
     return build_adapter("ESCORT_GUARD", 1, {"algorithmCommandProfile": PROFILE, "threatCount": 2, "seed": seed, "previewEnabled": True})
 

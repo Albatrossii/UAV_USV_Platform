@@ -6,6 +6,7 @@ import {
   CircleStop,
   Eye,
   Globe2,
+  CircleDashed,
   LayoutGrid,
   Maximize2,
   Minimize2,
@@ -1913,11 +1914,13 @@ const sceneDeviceCodes = computed(() => {
   )
   return [...previewCodes('UAV', state.uavCount), ...previewCodes('USV', state.usvCount)]
 })
-const simulationTargets = computed(() => (currentAlgorithmFrame.value?.targets ?? []).map(target => ({
-  id: target.code,
-  label: target.type === 'ESCORT_TARGET' ? '护航目标' : '敌船',
-  state: target.state || '未上报',
-})))
+const simulationTargets = computed(() => (currentAlgorithmFrame.value?.targets ?? [])
+  .filter(target => target.visible !== false || target.state === 'CAPTURED')
+  .map(target => ({
+    id: target.code,
+    label: target.type === 'ESCORT_TARGET' ? '护航目标' : '敌船',
+    state: target.state || '未上报',
+  })))
 const compactNodeRows = computed(() => buildNodeCommunicationRows(
   sceneDeviceCodes.value, nodeMonitor.nodes.value, nodeMonitor.now.value,
   nodeMonitor.observedAt.value, nodeMonitor.available.value,
@@ -1933,6 +1936,12 @@ const cameraTargetDevice = computed(() => cameraDeviceCodes.value.includes(selec
   ? selectedDevice.value : cameraDeviceCodes.value[0] ?? '')
 const cameraControlsReady = computed(() => unityReady.value && !scenarioLoading.value
   && !recoveringScene.value && scenarioReadyRunId.value === state.runId)
+const escortRanges = ref(true)
+const supportsEscortRanges = computed(() => isEscortAlgorithm.value &&
+  unityBridge.channels.VIRTUAL_FLEET.capabilities?.includes('escort-ranges'))
+watch([cameraControlsReady, escortRanges, supportsEscortRanges, unityPanel], ([ready, visible, escort, panel]) => {
+  if (ready && escort) panel?.setEscortRanges?.(visible)
+}, { immediate: true })
 const cameraStatus = computed(() => {
   if (cameraFeedback.value) return cameraFeedback.value
   if (!unityReady.value) return '等待画面连接'
@@ -1941,6 +1950,7 @@ const cameraStatus = computed(() => {
     ? `指令定位 ${cameraFollowDevice.value} · 5 秒后恢复视角`
     : '指令节点 · 5 秒后恢复视角'
   if (cameraMode.value === 'device-follow') return `持续跟随 ${cameraFollowDevice.value}`
+  if (supportsEscortRanges.value && escortRanges.value) return '内圈 · 打击范围 56 m　外圈 · 攻击范围 168 m'
   return cameraDeviceCodes.value.length ? '全局视角' : '全局视角 · 暂无可跟随设备'
 })
 
@@ -2420,6 +2430,7 @@ watch((): WorkspaceHeaderState => ({
               <button class="vf-button danger" type="button" title="停止任务" :disabled="state.mission === 'STOPPED'" @click="stopMission"><CircleStop :size="15" /><span>停止</span></button>
             </div>
             <div class="vf-camera-actions">
+              <button v-if="supportsEscortRanges" type="button" aria-label="护航范围" :title="escortRanges ? '隐藏打击和攻击范围' : '显示打击和攻击范围'" :class="{ active: escortRanges }" :aria-pressed="escortRanges" :disabled="!cameraControlsReady" @click="escortRanges = !escortRanges"><CircleDashed :size="15" /><span>护航范围</span></button>
               <select aria-label="跟随目标" :value="cameraTargetDevice" :disabled="!cameraControlsReady || !cameraDeviceCodes.length" @change="chooseCameraDevice">
                 <option v-if="!cameraDeviceCodes.length" value="">暂无设备</option>
                 <option v-for="deviceCode in cameraDeviceCodes" :key="deviceCode" :value="deviceCode">{{ deviceCode }}</option>

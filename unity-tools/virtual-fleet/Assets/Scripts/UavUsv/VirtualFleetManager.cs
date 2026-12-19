@@ -20,6 +20,19 @@ namespace UavUsv
         private readonly List<VirtualFleetDeviceState> uavs = new List<VirtualFleetDeviceState>();
         private readonly List<VirtualFleetDeviceState> usvs = new List<VirtualFleetDeviceState>();
         private readonly List<VirtualFleetDeviceState> targets = new List<VirtualFleetDeviceState>();
+        private readonly HashSet<Transform> hiddenContacts = new HashSet<Transform>();
+        private bool fleetVisible = true;
+
+        private void ApplyContactVisibility(VirtualFleetDeviceState state, string status)
+        {
+            if (state.deviceType != "TARGET" || string.IsNullOrWhiteSpace(status)) return;
+            if (string.Equals(status, "HIDDEN", StringComparison.OrdinalIgnoreCase) ||
+                string.Equals(status, "WAITING", StringComparison.OrdinalIgnoreCase))
+                hiddenContacts.Add(state.transform);
+            else
+                hiddenContacts.Remove(state.transform);
+            state.transform.gameObject.SetActive(fleetVisible && !hiddenContacts.Contains(state.transform));
+        }
         private int nextUavNumber = 1;
         private int nextUsvNumber = 1;
         private int currentRandomSeed = DefaultRandomSeed;
@@ -47,9 +60,11 @@ namespace UavUsv
 
         public void SetFleetVisible(bool visible)
         {
+            fleetVisible = visible;
             SetVisible(uavs, visible);
             SetVisible(usvs, visible);
-            SetVisible(targets, visible);
+            foreach (var target in targets)
+                if (target.transform) target.transform.gameObject.SetActive(visible && !hiddenContacts.Contains(target.transform));
         }
 
         private void LateUpdate()
@@ -137,6 +152,7 @@ namespace UavUsv
                     state.transform.position, state.transform.rotation))
                 return false;
             state.desiredPosition = position;
+            ApplyContactVisibility(state, status);
             state.desiredRotation = rotation;
             state.hasDesiredPose = true;
             if (!string.IsNullOrWhiteSpace(status))
@@ -154,6 +170,7 @@ namespace UavUsv
             if (state == null || !state.transform)
                 return false;
             state.transform.SetPositionAndRotation(position, rotation);
+            ApplyContactVisibility(state, status);
             posePlayback.Remove(state.deviceCode);
             state.position = state.desiredPosition = position;
             state.rotation = state.desiredRotation = rotation;
@@ -420,6 +437,7 @@ namespace UavUsv
             uavs.Clear();
             usvs.Clear();
             targets.Clear();
+            hiddenContacts.Clear();
         }
 
         private void SetMissionState(VirtualFleetMissionState nextState)

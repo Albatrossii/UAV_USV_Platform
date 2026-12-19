@@ -633,6 +633,7 @@ describe('VirtualFleetConfigView minimal simulation interface', () => {
     sample.targets = [
       { code: 'ESCORT-001', type: 'ESCORT_TARGET', state: 'GUARDING', x: 1, y: 2, z: 0, heading: 0, visible: true },
       { code: 'THREAT-001', type: 'THREAT_TARGET', state: 'CAPTURED', x: 3, y: 4, z: 0, heading: 0, visible: false },
+      { code: 'THREAT-002', type: 'THREAT_TARGET', state: 'APPROACHING', x: 300, y: 4, z: 0, heading: 0, visible: false },
     ]
     setup.currentAlgorithmFrame = sample
     await flushPromises()

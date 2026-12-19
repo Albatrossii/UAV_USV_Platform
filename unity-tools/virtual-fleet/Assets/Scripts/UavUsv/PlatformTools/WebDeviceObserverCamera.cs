@@ -30,6 +30,42 @@ namespace UavUsv.PlatformTools
         private UavUsv.ChaseCamera chaseCamera;
         private UavUsv.VirtualFleetManager fleetManager;
         private Transform selectedSubject;
+        private Transform escortCenter;
+        public bool ShowEscortRanges { get; set; } = true;
+        private Material rangeMaterial;
+        private const float StrikeRadius = 56f * Coordinates.PresentationCoordinateScale;
+        private const float AttackRadius = 168f * Coordinates.PresentationCoordinateScale;
+
+        private void OnPostRender()
+        {
+            if (!ShowEscortRanges || mode == ObservationMode.None || !escortCenter ||
+                !escortCenter.gameObject.activeInHierarchy) return;
+            if (!rangeMaterial)
+            {
+                var shader = Resources.Load<Shader>("EscortDashes");
+                if (!shader) return;
+                rangeMaterial = new Material(shader);
+            }
+            if (!rangeMaterial.SetPass(0)) return;
+            Vector3 center = escortCenter.position;
+            center.y = .075f;
+            GL.Begin(GL.LINES);
+            DrawRange(center, StrikeRadius, 56, new Color32(194, 235, 243, 185));
+            DrawRange(center, AttackRadius, 112, new Color32(250, 222, 175, 161));
+            GL.End();
+        }
+
+        private static void DrawRange(Vector3 center, float radius, int count, Color color)
+        {
+            GL.Color(color);
+            float step = 2f * Mathf.PI / count;
+            for (int i = 0; i < count; i++)
+            {
+                float a = i * step, b = a + step * .57f;
+                GL.Vertex(center + new Vector3(Mathf.Cos(a) * radius, 0, Mathf.Sin(a) * radius));
+                GL.Vertex(center + new Vector3(Mathf.Cos(b) * radius, 0, Mathf.Sin(b) * radius));
+            }
+        }
         private Transform lighthouse;
         private ObservationMode mode;
         private float desiredFieldOfView = 52f;
@@ -345,6 +381,14 @@ namespace UavUsv.PlatformTools
                 return;
 
             RefreshSceneTargets(false);
+            escortCenter = null;
+            if (fleetManager)
+                foreach (var target in fleetManager.Targets)
+                    if (target.deviceCode == "PROTECTED-001" && target.transform && target.transform.gameObject.activeInHierarchy)
+                    {
+                        escortCenter = target.transform;
+                        break;
+                    }
             UpdateFleetTrails();
             Vector3 desiredPosition;
             Vector3 focusPoint;
@@ -867,6 +911,16 @@ namespace UavUsv.PlatformTools
             // over-weights far-away hulls and leaves unnecessary empty water.
             Vector3 rawFocus = framingPoints.Count == 0 ? Vector3.zero : rotation * new Vector3(
                 (lower.x + upper.x) * .5f, (lower.y + upper.y) * .5f, (minDepth + maxDepth) * .5f);
+            if (escortCenter && mode == ObservationMode.Overview && commandSubjects.Count == 0)
+            {
+                rawFocus = escortCenter.position;
+                if (ShowEscortRanges)
+                    for (int i = 0; i < 32; i++)
+                    {
+                        float angle = i * Mathf.PI / 16f;
+                        framingPoints.Add(rawFocus + AttackRadius * new Vector3(Mathf.Cos(angle), 0, Mathf.Sin(angle)));
+                    }
+            }
             if (!overviewFrameInitialized) overviewFocus = rawFocus;
             else overviewFocus = Vector3.Lerp(overviewFocus, rawFocus, 1f-Mathf.Exp(-3f*Time.unscaledDeltaTime));
             // Refit after smoothing, not before. This guarantees that a moving
@@ -1338,6 +1392,7 @@ namespace UavUsv.PlatformTools
 
         private void OnDestroy()
         {
+            if (rangeMaterial) Destroy(rangeMaterial);
             CancelOverviewTransition();
             if (chaseCamera)
                 chaseCamera.enabled = true;

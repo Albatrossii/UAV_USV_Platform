@@ -14,7 +14,7 @@ import type { UnityPresentationOutgoing } from '@/types/voiceControl'
 
 const RUNTIME_SCOPE = 'VIRTUAL_FLEET' as const
 const RUNTIME_INSTANCE_ID = 'virtual-fleet-unity-01'
-const WEBGL_SOURCE = '/unity-virtual-fleet/index.html?embedded=1&build=20261215-response-20deg-r4'
+const WEBGL_SOURCE = '/unity-virtual-fleet/index.html?embedded=1&build=20261219-escort-story'
 
 const emit = defineEmits<{
   unityReady: []
@@ -43,7 +43,7 @@ let resizeTimer: number | null = null
 let transitionGeneration = 0
 
 type UnityFrameWindow = Window & {
-  uavUsvUnityInstance?: { Quit?: () => Promise<void> }
+  uavUsvUnityInstance?: { Quit?: () => Promise<void>, SendMessage?: (object: string, method: string, value: string) => void }
 }
 
 const iframeUrl = computed(() => appendUnityRuntimeParams(WEBGL_SOURCE, {
@@ -303,6 +303,10 @@ function reload() {
 }
 
 defineExpose({
+  setEscortRanges(visible: boolean) {
+    const frame = iframeRef.value?.contentWindow as UnityFrameWindow | null
+    frame?.uavUsvUnityInstance?.SendMessage?.('WebCommandBridge', 'SetEscortRanges', visible ? '1' : '0')
+  },
   postToUnity,
   postPresentationEnvelope,
   reload,

@@ -188,6 +188,11 @@ namespace UavUsv.PlatformTools
             }
         }
 
+        public void SetEscortRanges(string value)
+        {
+            if (EnsureObserver()) observer.ShowEscortRanges = value == "1";
+        }
+
         private bool EnsureObserver()
         {
             if (observer)

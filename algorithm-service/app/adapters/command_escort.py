@@ -8,6 +8,7 @@ import time
 import numpy as np
 
 from app.adapters.base import AlgorithmAdapter
+from app.adapters.return_infrastructure import validate_return_infrastructure
 from app.adapters.shore_target_layout import read_escort_berth_layout
 from app.navigation.safety import SceneSafetyFilter
 from app.schemas import AgentFrame, RuntimeFrame, TargetFrame
@@ -68,7 +69,22 @@ class CommandEscortAdapter(AlgorithmAdapter):
         self.berth_layout = read_escort_berth_layout(self.config)
         if self.berth_layout:
             self._place_shore_encounter()
-        # The command edition owns its initial single-file staging line.
+        self._convoy_motion_ticks = 0
+        self._shore_slots = {}
+        if (self.flight_preparation and self.berth_layout and not self.config.get("forwardScout")
+                and self.config["returnInfrastructure"].get("version") == "scene-existing-v1"):
+            layout = validate_return_infrastructure(self.config)
+            self._shore_slots = {slot.deviceCode: slot for slot in layout.slots}
+            for i, p in enumerate(self.sim.platforms):
+                slot = self._shore_slots[self.code_for(p.identifier)]
+                p.position = self.to_native(slot.position)
+                p.goal = p.position.copy()
+                p.altitude = float(p.position[2])
+                if p.kind == "UAV":
+                    self.sim._uav_altitude_targets[i] = p.altitude
+                    self.sim._escort_cruise_altitudes[i] = max(
+                        p.altitude + 6 / self.scale, self.sim._escort_cruise_altitudes[i])
+            self.sim.last_message = "无人机在停机坪待命，无人艇沿岸停泊，护航目标位于外海侧"
         self.max_steps = {}
         for p in self.sim.platforms:
             speed = float(self.config.get("uavSpeedMps" if p.kind == "UAV" else "usvSpeedMps", 5.0 if p.kind == "UAV" else 3.0))
@@ -293,6 +309,11 @@ class CommandEscortAdapter(AlgorithmAdapter):
             saved_groups = dict(self.sim.manual_capture_assignments) if 1 <= preset_id <= 12 else None
             try:
                 self.sim.execute_command("escort" if preset_id == 30 else str(preset_id))
+                if self._shore_slots and preset_id in (23, 26, 29):
+                    for i, p in enumerate(self.sim.platforms):
+                        if p.identifier == f"U{(preset_id - 20) // 3}":
+                            self.sim._uav_altitude_targets[i] = self.to_native(
+                                self._shore_slots[self.code_for(p.identifier)].position)[2]
             except ValueError as error:
                 raise ValueError("PRESET_REJECTED") from error
             finally:
@@ -309,6 +330,11 @@ class CommandEscortAdapter(AlgorithmAdapter):
             self._safety_applied = False
             self.sim.step()
             self._apply_scene_safety()
+            if self._shore_slots and self.mission_active and self.sim.startup_state == "active":
+                before = self._step_previous["PROTECTED-001"][1]
+                after = self.to_scene(self.sim.own_position)
+                if math.dist(before[:2], after[:2]) > 1e-5:
+                    self._convoy_motion_ticks += 1
         agents = []
         for p in self.sim.platforms:
             code = self.code_for(p.identifier)
@@ -316,10 +342,14 @@ class CommandEscortAdapter(AlgorithmAdapter):
             heading = self.stabilize_heading(code, getattr(self, "previous", {}).get(code), xyz, 0, 4)
             agents.append(AgentFrame(code, p.kind, *xyz, heading, p.role.upper(),
                                      assignedTargetCode=f"THREAT-{p.assigned_threat_id:03d}" if p.assigned_threat_id else ""))
+            if (code in self._shore_slots and self.sim.startup_state == "standby"
+                    and math.dist(xyz, self._shore_slots[code].position) < .001):
+                agents[-1].status = "PARKED"
         self.previous = {a.code: (a.x, a.y, a.z) for a in agents}
         targets = [TargetFrame("PROTECTED-001", "ESCORT_TARGET", *map(float, self.to_scene(self.sim.own_position)), state="ESCORTING")]
+        reveal = not self._shore_slots or self._convoy_motion_ticks >= 100
         targets += [TargetFrame(f"THREAT-{t.threat_id:03d}", "THREAT_TARGET", *map(float, self.to_scene(t.position)),
-                                visible=t.state != "waiting", state=t.state.upper()) for t in self.sim.threats]
+                                visible=reveal and t.state != "waiting", state=t.state.upper()) for t in self.sim.threats]
         previous_targets = getattr(self, "previous_targets", {})
         for target in targets:
             if target.type == "ESCORT_TARGET":
@@ -350,7 +380,7 @@ class CommandEscortAdapter(AlgorithmAdapter):
             "operatorHold": bool(self.unavailable),
             "fixedAssignments": {self.code_for(self.sim.platforms[i].identifier): f"THREAT-{t:03d}" for i, t in self.sim.manual_capture_assignments.items()},
             "deviceAlgorithmStates": {a.code: {"role": a.role, "targetCode": a.assignedTargetCode} for a in agents},
-            "threatCount": len(self.sim.threats), "visibleThreatCount": len(self.sim.spawned_threats),
+            "threatCount": len(self.sim.threats), "visibleThreatCount": sum(t.visible for t in targets[1:]),
             "capturedThreatCount": sum(t.state == "captured" for t in self.sim.threats),
             "progress": sum(t.state == "captured" for t in self.sim.threats) / max(1, len(self.sim.threats)),
         }

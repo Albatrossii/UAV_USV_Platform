@@ -20,6 +20,10 @@ declare module 'vue' {
     CooperativeSituationHud: typeof import('./components/mission/CooperativeSituationHud.vue')['default']
     ElAlert: typeof import('element-plus/es')['ElAlert']
     ElButton: typeof import('element-plus/es')['ElButton']
+    ElCheckbox: typeof import('element-plus/es')['ElCheckbox']
+    ElDialog: typeof import('element-plus/es')['ElDialog']
+    ElForm: typeof import('element-plus/es')['ElForm']
+    ElFormItem: typeof import('element-plus/es')['ElFormItem']
     ElInput: typeof import('element-plus/es')['ElInput']
     ElInputNumber: typeof import('element-plus/es')['ElInputNumber']
     ElOption: typeof import('element-plus/es')['ElOption']
@@ -73,5 +77,8 @@ declare module 'vue' {
     WorkspaceHeader: typeof import('./components/layout/WorkspaceHeader.vue')['default']
     WorkspaceToolbarShell: typeof import('./components/workspace/WorkspaceToolbarShell.vue')['default']
     WorkspaceViewportShell: typeof import('./components/workspace/WorkspaceViewportShell.vue')['default']
+  }
+  export interface GlobalDirectives {
+    vLoading: typeof import('element-plus/es')['ElLoadingDirective']
   }
 }
