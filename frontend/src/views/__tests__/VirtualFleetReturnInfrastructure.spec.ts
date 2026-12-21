@@ -26,6 +26,9 @@ vi.mock('@/api/algorithm', () => ({
   fetchAlgorithmRunStatus: vi.fn().mockResolvedValue({ state: 'STOPPED', sequence: 0 }),
   fetchAlgorithmFrames: vi.fn().mockResolvedValue([]),
 }))
+vi.mock('@/api/trajectory', () => ({
+  getLabels: vi.fn().mockResolvedValue({ class_display_zh: {}, stage_display_zh: {}, preset_display_zh: {}, ui_zh: {} }),
+}))
 
 interface ViewSetup {
   state: { algorithm: string; uavCount: number; usvCount: number; runId: number; mission: string; sequence: number }
@@ -297,6 +300,7 @@ describe('VirtualFleetConfigView return infrastructure payloads', () => {
       const preview = escortBerthPreview(runId, local)
       preview.metrics.enemyIntent = {
         enabled: true, source: confirmedSource, status: 'WAITING', observedFrames: 0, windowLength: 32,
+        model: 'double_99', trajectorySource: 'preset', mode: 'manual', scenario: 'random',
         ...(confirmedSource === 'IMPORTED_REPLAY' ? { fileName, mode: 'automatic' } : {}),
       }
       return [preview]

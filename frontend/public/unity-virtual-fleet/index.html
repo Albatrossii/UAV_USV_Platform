@@ -60,12 +60,51 @@
       body.embedded #unity-footer {
         display: none;
       }
+
+      #trajectory-hud:not([hidden]) {
+        position: absolute;
+        bottom: 10px;
+        left: 10px;
+        z-index: 2;
+        display: flex;
+        flex-wrap: wrap;
+        align-items: center;
+        gap: 4px 10px;
+        box-sizing: border-box;
+        max-width: calc(100% - 20px);
+        padding: 7px 12px;
+        color: #e4f9fa;
+        font: 13px/1.4 system-ui, sans-serif;
+        background: rgba(4, 24, 31, .92);
+        border: 1px solid #427677;
+        border-radius: 6px;
+        box-shadow: 0 2px 10px #0003;
+        pointer-events: none;
+      }
+      #trajectory-hud b { color: #78efda; font-variant-numeric: tabular-nums; }
+      #trajectory-hud[data-status="ERROR"] b { color: #ffbf93; }
+      #trajectory-hud strong, #trajectory-hud span {
+        overflow: hidden;
+        white-space: nowrap;
+        text-overflow: ellipsis;
+      }
+      #trajectory-hud span { color: #b2d1d6; font-size: 12px; }
+      #trajectory-hud span:empty { display: none; }
+      @media (max-width: 480px), (max-height: 300px) {
+        #trajectory-hud:not([hidden]) {
+          bottom: 5px; left: 5px; padding: 4px 8px; max-width: calc(100% - 10px); font-size: 12px;
+        }
+        #trajectory-hud span { font-size: 11px; }
+      }
     </style>
   </head>
   <body>
     <div id="unity-container" class="unity-desktop">
       <canvas id="unity-canvas" width="960" height="600" tabindex="-1"></canvas>
       <canvas id="unity-transition-snapshot" width="960" height="600" aria-hidden="true"></canvas>
+      <div id="trajectory-hud" lang="zh-CN" role="status" aria-atomic="true" hidden>
+        <b></b><strong></strong><span></span>
+      </div>
       <div id="unity-loading-bar">
         <div id="unity-logo"></div>
         <div id="unity-progress-bar-empty">
@@ -99,6 +138,7 @@
       var pendingUnityMessages = [];
       var activeScenarioReadyRunId = '';
       var latestAppliedPoseSequence = 0;
+      var trajectoryHud = createTrajectoryHud(document.getElementById('trajectory-hud'));
       var viewportTransitioning = false;
       var viewportTransitionSerial = 0;
       var platformBridgeMethods = [
@@ -116,6 +156,88 @@
       }
 
       if (embedded) document.body.classList.add('embedded');
+
+      // Unity can acknowledge synchronously during SendMessage. Track the
+      // label before dispatch, then reveal only the pose Unity actually accepted.
+      function createTrajectoryHud(element) {
+        var pending = new Map();
+        var stopped = false;
+        var rings = null, highlight = 0, scheduled = false;
+        // Pose acknowledgements can run inside Unity's SendMessage. Defer the
+        // visual update until that call returns, coalescing duplicate settings.
+        function renderRings() {
+          if (scheduled) return;
+          scheduled = true;
+          queueMicrotask(function () {
+            scheduled = false;
+            sendPlatformBridge('SetReferenceRings', Object.assign({}, rings, {
+              enabled: !!rings && rings.enabled === true && !stopped,
+              highlight: highlight,
+            }));
+          });
+        }
+        function configureRings(settings) {
+          if (String(settings.runId) !== activeScenarioReadyRunId) return;
+          // Suppress the legacy layer even if this view reconnects mid-run
+          // with its master switch already off.
+          if (!rings) window.uavUsvUnityInstance.SendMessage('PlatformBridge', 'SetEscortRanges', '0');
+          rings = settings;
+          renderRings();
+        }
+        function emphasis(next) {
+          if (highlight === next) return;
+          highlight = next;
+          if (rings) renderRings();
+        }
+        var progress = element.querySelector('b');
+        var title = element.querySelector('strong');
+        var detail = element.querySelector('span');
+        function hide() {
+          emphasis(0);
+          element.hidden = true;
+          progress.textContent = title.textContent = detail.textContent = '';
+          delete element.dataset.status;
+          delete element.dataset.stage;
+        }
+        function reset() {
+          if (rings) {
+            rings = null;
+            renderRings();
+          }
+          stopped = false;
+          pending.clear();
+          hide();
+        }
+        function mission(payload) {
+          if (String(payload.runId) !== String(runId)) return;
+          var state = String(payload.state).toUpperCase();
+          if (state === 'RUNNING') stopped = false;
+          if (['STOPPED', 'RESET', 'CANCELLED', 'FAILED'].indexOf(state) >= 0) {
+            reset();
+            stopped = true;
+          }
+        }
+        function queue(batch, hud) {
+          if (stopped || String(batch.runId) !== activeScenarioReadyRunId || batch.sequence <= latestAppliedPoseSequence) return;
+          if (!hud && element.hidden && !pending.size) return;
+          pending.set(batch.sequence, hud);
+          if (pending.size > 64) pending.delete(pending.keys().next().value);
+        }
+        function apply(sequence) {
+          if (!pending.has(sequence)) return;
+          var hud = pending.get(sequence);
+          pending.forEach(function (_, key) { if (key <= sequence) pending.delete(key); });
+          if (!hud || !hud.title) return hide();
+          emphasis(hud.highlight === 1 || hud.highlight === 2 ? hud.highlight : 0);
+          if (progress.textContent !== hud.progress) progress.textContent = hud.progress;
+          if (title.textContent !== hud.title) title.textContent = hud.title;
+          if (detail.textContent !== hud.detail) detail.textContent = hud.detail;
+          element.dataset.status = hud.status;
+          element.dataset.stage = String(hud.stageIndex);
+          element.hidden = false;
+        }
+        return { reset: reset, mission: mission, queue: queue, apply: apply, configureRings: configureRings };
+      }
 
       function postUnityMessage(type, payload) {
         if (!window.parent) return;
@@ -198,11 +320,13 @@
             var normalizedPayload = eventPayload(parsed);
             if (parsed.type === 'scenarioReady' || parsed.type === 'scenarioLoaded') {
               var readyRunId = String(normalizedPayload.runId || runId || '');
+              if (readyRunId !== String(runId)) return;
               if (normalizedPayload.success === true && readyRunId) {
                 activeScenarioReadyRunId = readyRunId;
               } else {
                 activeScenarioReadyRunId = '';
                 latestAppliedPoseSequence = 0;
+                trajectoryHud.reset();
               }
             } else if (parsed.type === 'poseFrameApplied') {
               var appliedRunId = String(normalizedPayload.runId || runId || '');
@@ -212,6 +336,7 @@
                 && Number.isSafeInteger(appliedSequence)
                 && appliedSequence >= latestAppliedPoseSequence) {
                 latestAppliedPoseSequence = appliedSequence;
+                trajectoryHud.apply(appliedSequence);
               }
             }
             if (parsed.type === 'platformBridgeReady' || parsed.type === 'platformInitialized') {
@@ -254,6 +379,7 @@
             !window.uavUsvUnityInstance.SendMessage) {
           return false;
         }
+        if (method === 'SetMissionState') trajectoryHud.mission(payload);
         window.uavUsvUnityInstance.SendMessage(
           'PlatformBridge',
           method,
@@ -421,6 +547,10 @@
           return true;
         }
 
+        if (type === 'referencerings') {
+          trajectoryHud.configureRings(payload);
+          return true;
+        }
         if (type === 'initializeplatform') {
           return sendPlatformBridge('InitializePlatform', {
             runId: String(payload.runId || runId || ''),
@@ -432,6 +562,7 @@
           });
         }
         if (type === 'loadscenario') {
+          trajectoryHud.reset();
           runId = String(payload.runId || runId || '');
           activeScenarioReadyRunId = '';
           latestAppliedPoseSequence = 0;
@@ -459,6 +590,7 @@
           });
         }
         if (type === 'regeneratescenario') {
+          trajectoryHud.reset();
           runId = String(payload.runId || runId || '');
           activeScenarioReadyRunId = '';
           latestAppliedPoseSequence = 0;
@@ -479,6 +611,7 @@
         if (type === 'poseframe' || type === 'applyposebatch') {
           var poseBatch = normalizePoseBatch(payload);
           poseBatch.requestId = message.requestId || '';
+          trajectoryHud.queue(poseBatch, payload.trajectoryHud);
           return sendPlatformBridge('ApplyPoseBatch', poseBatch);
         }
         if (

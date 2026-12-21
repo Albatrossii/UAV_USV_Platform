@@ -355,7 +355,10 @@ class CommandEscortAdapter(AlgorithmAdapter):
                 agents[-1].status = "PARKED"
         self.previous = {a.code: (a.x, a.y, a.z) for a in agents}
         targets = [TargetFrame("PROTECTED-001", "ESCORT_TARGET", *map(float, self.to_scene(self.sim.own_position)), state="ESCORTING")]
-        reveal = not self._shore_slots or self._convoy_motion_ticks >= 100
+        # A paired trajectory is already visible in its scene preview. Keep
+        # the delayed reveal for ordinary departures from shore.
+        reveal = (not self._shore_slots or self._convoy_motion_ticks >= 100
+                  or getattr(self.sim, "standalone_replay", False))
         targets += [TargetFrame(f"THREAT-{t.threat_id:03d}", "THREAT_TARGET", *map(float, self.to_scene(t.position)),
                                 visible=reveal and t.state != "waiting", state=t.state.upper()) for t in self.sim.threats]
         previous_targets = getattr(self, "previous_targets", {})

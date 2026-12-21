@@ -12,7 +12,8 @@
 ## 项目文档
 
 - [总体架构说明](docs/architecture.md)
-- [GBCSSFLA 与双敌艇轨迹意图识别接入](docs/enemy-intent-integration.md)（算法仿真内启用）
+- [主仿真面板的 11 分类轨迹识别与三阶段队形演示](docs/trajectory-demo.md)（`/?workspace=simulation&trajectory=1`）
+- [旧版 GBCSSFLA 与双敌艇轨迹意图识别接入](docs/enemy-intent-integration.md)（历史五类配置）
 - [单 UAV 前方探索与单 USV 追击](docs/forward-scout-integration.md)（算法仿真内启用）
 - [意图识别资料核对与数据说明](docs/intent-dataset-reference.md)（11 月 30 日交付包、五类回放与上海大学数据说明）
 - [HyperQGC 地面站接入与硬件联调](docs/ground-station-integration.md)（页面入口 `/ground-station`）

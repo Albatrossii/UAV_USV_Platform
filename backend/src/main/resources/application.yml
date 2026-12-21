@@ -33,6 +33,8 @@ management:
       show-details: never
 
 app:
+  trajectory:
+    service-url: ${TRAJECTORY_SERVICE_URL:http://127.0.0.1:8096}
   san60:
     service-url: ${SAN60_SERVICE_URL:http://127.0.0.1:8775}
   ground-station:

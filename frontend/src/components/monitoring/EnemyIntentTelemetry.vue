@@ -1,8 +1,10 @@
 <script setup lang="ts">
 import { computed, onBeforeUnmount, onMounted, ref, shallowRef, watch } from 'vue'
 import type { AlgorithmRuntimeFrame } from '@/types/mission'
+import type { Labels } from '@/api/trajectory'
 import {
   appendEnemyTracks, emptyEnemyTracks, projectUnityTarget, showsEnemyTracks, stagedIntentResponseLabel,
+  intentClassName, intentDisplay, intentResponseLabel, intentSourceLabel, intentStageName,
   type EnemyTrackHistory, type UnityTargetView,
 } from '@/utils/enemyIntentPresentation'
 
@@ -14,6 +16,7 @@ const props = defineProps<{
   targetView?: UnityTargetView | null
   docked?: boolean
   topDown?: boolean
+  labels?: Labels
 }>()
 const history = shallowRef(emptyEnemyTracks())
 const renderedHistory = shallowRef(emptyEnemyTracks())
@@ -135,10 +138,15 @@ const status = computed(() => {
   if (result.value?.status === 'WAITING' && props.missionState !== 'RUNNING')
     return props.docked ? '场景预览 · 待观测' : '场景预览 · 点击“编队护航（H）”启动观测'
   return ({ WAITING: props.frame?.metrics.startupState === 'forming' ? '编队中 · 完成后观测' : '等待护航编队启动',
-    OBSERVING: '轨迹观测中', RECOGNIZED: '意图已识别',
+    OBSERVING: '轨迹观测中', CLASSIFYING: intentDisplay(props.labels, 'ui_zh', 'classifying'), RECOGNIZED: '意图已识别',
     ERROR: '识别未完成', CANCELLED: '观测已取消' } as Record<string, string>)[String(result.value?.status)] ?? '等待识别数据'
 })
 const action = computed(() => {
+  if (result.value?.class_id) {
+    const name = intentStageName(result.value, props.labels)
+    return name && result.value.responseActive ? `${result.value.stageIndex}/3 · ${name}`
+      : intentResponseLabel(result.value, props.labels)
+  }
   if (result.value?.operatorOverride) return '人工接管'
   const stagedResponse = stagedIntentResponseLabel(result.value)
   if (stagedResponse) return stagedResponse
@@ -221,7 +229,7 @@ const distance = (points: Array<{ x: number; y: number }>) => points.reduce((sum
     <template v-if="!collapsed">
       <div class="intent-status"><b>{{ status }}</b><span>{{ frame?.metrics.simulationPlaybackRate ?? 1 }}× 演示</span></div>
       <div v-if="!docked && intentEnabled && result?.status === 'RECOGNIZED'" class="intent-verdict" role="status">
-        <strong>{{ result.intentName }} <small>{{ (Number(result.confidence) * 100).toFixed(1) }}%</small></strong><span>{{ action }}</span>
+        <strong>{{ intentClassName(result, labels) }} <small>{{ (Number(result.confidence) * 100).toFixed(result.class_id ? 2 : 1) }}%</small></strong><span>{{ action }}</span>
       </div>
       <div v-else-if="!docked && intentEnabled" class="intent-observation"><span>{{ result?.status === 'WAITING' && missionState !== 'RUNNING' ? '预览中 · 观测尚未开始' : `观测 ${result?.observedFrames ?? 0}/${result?.windowLength ?? 32} 帧` }}</span>
         <progress :value="progress" max="100" aria-label="主画面意图观测进度" />
@@ -259,7 +267,7 @@ const distance = (points: Array<{ x: number; y: number }>) => points.reduce((sum
       <div class="track-records"><div v-for="track in displayedHistory.tracks" :key="track.code">
         <b :style="{ color: trackColor(track.code) }">{{ track.code }}</b><span>航迹 {{ distance(track.points).toFixed(0) }} m</span>
       </div></div>
-      <footer>{{ intentEnabled ? '测试集回放 · 已观测航迹 · 非实机在线识别' : '独立仿真 · 已显示船位' }}</footer>
+      <footer>{{ intentEnabled && result ? intentSourceLabel(result, labels) : '独立仿真 · 已显示船位' }}</footer>
     </template>
   </section>
 </template>

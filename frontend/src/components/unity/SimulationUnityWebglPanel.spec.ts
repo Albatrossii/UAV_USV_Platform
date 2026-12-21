@@ -10,6 +10,21 @@ beforeEach(() => {
 })
 afterEach(() => { vi.useRealTimers(); vi.unstubAllGlobals() })
 
+it('sends range visibility to the GameObject hosting the WebGL command component', () => {
+  const wrapper = mount(SimulationUnityWebglPanel)
+  try {
+    const SendMessage = vi.fn()
+    const frame = wrapper.get('iframe').element
+    Object.defineProperty(frame, 'contentWindow', { value: { uavUsvUnityInstance: { SendMessage } } })
+    wrapper.vm.setEscortRanges(false)
+    wrapper.vm.setEscortRanges(true)
+    expect(SendMessage.mock.calls).toEqual([
+      ['PlatformBridge', 'SetEscortRanges', '0'],
+      ['PlatformBridge', 'SetEscortRanges', '1'],
+    ])
+  } finally { wrapper.unmount() }
+})
+
 it('shows only trusted finite loader progress and does not declare online at 100%', async () => {
   const wrapper = mount(SimulationUnityWebglPanel)
   try {

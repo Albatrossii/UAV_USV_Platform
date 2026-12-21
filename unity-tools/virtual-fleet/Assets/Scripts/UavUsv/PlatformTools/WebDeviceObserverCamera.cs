@@ -15,9 +15,29 @@ namespace UavUsv.PlatformTools
         private const float StrikeRadius = 56f * Coordinates.PresentationCoordinateScale;
         private const float AttackRadius = 168f * Coordinates.PresentationCoordinateScale;
 
+        [Serializable]
+        private sealed class ReferenceRings
+        {
+            public bool enabled, outer, inner;
+            public float outerM, innerM;
+            public int highlight;
+        }
+        private ReferenceRings reference;
+        private OceanSurface ringOcean;
+        private int outerDashes, innerDashes;
+
+        public void ConfigureReferenceRings(string json)
+        {
+            var next = JsonUtility.FromJson<ReferenceRings>(json);
+            if (next == null || !next.enabled) { reference = null; return; }
+            if (!(next.innerM >= 1f && next.outerM > next.innerM && next.outerM <= 1000f)) return;
+            if (!ringOcean) ringOcean = FindObjectOfType<OceanSurface>();
+            reference = next;
+        }
+
         private void OnPostRender()
         {
-            if (!ShowEscortRanges || mode == ObservationMode.None || !escortCenter ||
+            if ((!ShowEscortRanges && reference == null) || mode == ObservationMode.None || !escortCenter ||
                 !escortCenter.gameObject.activeInHierarchy) return;
             if (!rangeMaterial)
             {
@@ -28,10 +48,51 @@ namespace UavUsv.PlatformTools
             if (!rangeMaterial.SetPass(0)) return;
             Vector3 center = escortCenter.position;
             center.y = .075f;
+            if (reference != null)
+            {
+                // WindOcean displaces the water vertically by at most waveAmplitude.
+                // Keep the horizontal plane above the crests while depth-testing hulls.
+                center.y = (ringOcean ? ringOcean.transform.position.y + ringOcean.waveAmplitude : .26f) + .09f;
+                GL.Begin(GL.QUADS);
+                if (reference.outer)
+                    DrawReference(center, reference.outerM, new Color32(8, 181, 255, 255), reference.highlight == 1, ref outerDashes);
+                if (reference.inner)
+                    DrawReference(center, reference.innerM, new Color32(255, 44, 10, 255), reference.highlight == 2, ref innerDashes);
+                GL.End();
+                return;
+            }
             GL.Begin(GL.LINES);
+            GL.TexCoord2(0f, 0f);
             DrawRange(center, StrikeRadius, 56, new Color32(194, 235, 243, 185));
             DrawRange(center, AttackRadius, 112, new Color32(250, 222, 175, 161));
             GL.End();
+        }
+
+        // Arc length sets the dash pitch. The shader expands the arc in pixels
+        // without changing its sea-plane depth, even in a shallow camera view.
+        private void DrawReference(Vector3 center, float metres, Color color, bool active, ref int count)
+        {
+            float radius = metres * Coordinates.PresentationCoordinateScale;
+            float depth = Mathf.Max(1f, Vector3.Dot(center - observedCamera.transform.position, observedCamera.transform.forward));
+            float pixels = .5f * observedCamera.pixelHeight * observedCamera.projectionMatrix.m11 * radius / depth;
+            // Avoid rearranging the dashes during minor automatic camera adjustments.
+            float pitch = 2f * Mathf.PI * pixels / Mathf.Max(1, count);
+            if (count == 0 || pitch < 14f || pitch > 32f)
+                count = Mathf.Clamp(Mathf.RoundToInt(2f * Mathf.PI * pixels / 23f), 24, 240);
+            float step = 2f * Mathf.PI / count;
+            float width = active ? 2.35f : 1.45f;
+            color.a = active ? .99f : .49f;
+            GL.Color(color);
+            for (int i = 0; i < count; ++i)
+            {
+                float a = step * i, b = step * (i + .61f);
+                Vector3 p = center + radius * new Vector3(Mathf.Cos(a), 0f, Mathf.Sin(a));
+                Vector3 q = center + radius * new Vector3(Mathf.Cos(b), 0f, Mathf.Sin(b));
+                GL.TexCoord2(a, -width); GL.Vertex(p);
+                GL.TexCoord2(a,  width); GL.Vertex(p);
+                GL.TexCoord2(b,  width); GL.Vertex(q);
+                GL.TexCoord2(b, -width); GL.Vertex(q);
+            }
         }
 
         private static void DrawRange(Vector3 center, float radius, int count, Color color)

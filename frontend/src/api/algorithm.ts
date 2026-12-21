@@ -42,6 +42,16 @@ export async function controlAlgorithmRun(runId: number, action: 'start' | 'paus
   return response.data.data
 }
 
+export async function confirmIntentResponse(runId: number): Promise<AlgorithmRuntimeStatus> {
+  const csrf = await fetchCsrfToken()
+  const response = await http.post<ApiResponse<AlgorithmRuntimeStatus>>(
+    `/algorithm-runs/${runId}/intent-response`, undefined, {
+      headers: { [csrf.headerName]: csrf.token },
+    },
+  )
+  return response.data.data
+}
+
 export async function fetchAlgorithmRunStatus(runId: number): Promise<AlgorithmRuntimeStatus> {
   const response = await http.get<ApiResponse<AlgorithmRuntimeStatus>>(`/algorithm-runs/${runId}/status`)
   return response.data.data

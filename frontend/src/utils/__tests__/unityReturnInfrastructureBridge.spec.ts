@@ -5,23 +5,29 @@ import { buildReturnInfrastructure, toGlobalReturnInfrastructure } from '../virt
 
 function hostBridge() {
   const html = readFileSync(resolve(process.cwd(), 'public/unity-virtual-fleet/index.html'), 'utf8')
-  const names = ['sendPlatformBridge', 'finiteNumber', 'normalizePose', 'normalizePoseBatch', 'normalizeMissionState', 'normalizeCommand', 'dispatchToUnity']
+  const names = ['sendPlatformBridge', 'finiteNumber', 'normalizePose', 'normalizePoseBatch', 'normalizeMissionState', 'normalizeCommand', 'dispatchToUnity', 'createTrajectoryHud', 'eventPayload', 'postUnityMessage']
   const source = names.map(name => {
     const match = html.match(new RegExp(`function ${name}\\([^]*?\\n      \\}`))?.[0]
     expect(match, `deployed WebGL bridge function ${name}`).toBeTruthy()
     return match
   }).join('\n')
   const SendMessage = vi.fn()
-  const window = { uavUsvUnityInstance: { SendMessage } }
-  const bridge = new Function('window', `
+  const window = { uavUsvUnityInstance: { SendMessage }, parent: { postMessage: vi.fn() }, location }
+  const hud = new DOMParser().parseFromString(html, 'text/html').getElementById('trajectory-hud')!
+  const receive = html.match(/window\.receiveUnityMessage = function[^]*?\n      \};/)?.[0]
+  const bridge = new Function('window', 'hud', `
     var runId = '', activeScenarioReadyRunId = '', latestAppliedPoseSequence = 0;
+    var runtimeScope = 'VIRTUAL_FLEET', runtimeInstanceId = 'test', missionId = '';
     ${source}
-    return { normalizePoseBatch, dispatchToUnity };
-  `)(window) as {
+    var trajectoryHud = createTrajectoryHud(hud);
+    ${receive}
+    return { normalizePoseBatch, dispatchToUnity, receive: window.receiveUnityMessage };
+  `)(window, hud) as {
+    receive: (message: { type: string; payload: Record<string, unknown> }) => void
     normalizePoseBatch: (payload: Record<string, unknown>) => Record<string, unknown>
     dispatchToUnity: (message: { type: string; requestId?: string; payload: Record<string, unknown> }) => boolean
   }
-  return { ...bridge, SendMessage }
+  return { ...bridge, SendMessage, hud }
 }
 
 const infrastructure = () => toGlobalReturnInfrastructure(
@@ -70,5 +76,104 @@ describe('deployed Unity return infrastructure bridge', () => {
     const serialized = bridge.SendMessage.mock.calls[0]![2]
     const payload = JSON.parse(serialized)
     expect(payload.returnInfrastructure == null).toBe(true)
+  })
+})
+
+describe('main Unity fleet trajectory overlay', () => {
+  it('applies ring emphasis with accepted poses only, including live toggles during a pause', async () => {
+    const { dispatchToUnity, receive, SendMessage } = hostBridge()
+    const runId = 73
+    const set = (outer: boolean) => dispatchToUnity({ type: 'referenceRings',
+      payload: { runId, enabled: true, outer, inner: true, outerM: 168, innerM: 56 } })
+    const last = () => JSON.parse(SendMessage.mock.calls.filter(([, method]) => method === 'SetReferenceRings').at(-1)![2])
+    dispatchToUnity({ type: 'loadScenario', payload: { runId } })
+    receive({ type: 'scenarioReady', payload: { runId, success: true } })
+    set(true)
+    await Promise.resolve()
+    expect(SendMessage).toHaveBeenCalledWith('PlatformBridge', 'SetEscortRanges', '0')
+    expect(last()).toMatchObject({ enabled: true, highlight: 0 })
+    dispatchToUnity({ type: 'applyPoseBatch', payload: { runId, sequence: 9,
+      trajectoryHud: { status: 'RECOGNIZED', title: 'Step', stageIndex: 2, highlight: 2 } } })
+    receive({ type: 'poseFrameApplied', payload: { runId, success: false, sequence: 9 } })
+    await Promise.resolve()
+    expect(last().highlight).toBe(0)
+    receive({ type: 'poseFrameApplied', payload: { runId, success: true, sequence: 9 } })
+    await Promise.resolve()
+    expect(last().highlight).toBe(2)
+    dispatchToUnity({ type: 'missionPause', payload: { runId } })
+    set(false)
+    await Promise.resolve()
+    expect(last()).toMatchObject({ outer: false, inner: true, highlight: 2 })
+    dispatchToUnity({ type: 'missionStop', payload: { runId } })
+    await Promise.resolve()
+    expect(last().enabled).toBe(false)
+  })
+
+  it('waits for the matching successful pose, survives a pause and discards old runs', () => {
+    const { hud, dispatchToUnity, receive } = hostBridge()
+    const load = (runId: number) => {
+      dispatchToUnity({ type: 'loadScenario', payload: { runId } })
+      receive({ type: 'scenarioReady', payload: { runId, success: true } })
+    }
+    const send = (sequence: number, stageIndex: number) => dispatchToUnity({
+      type: 'applyPoseBatch', payload: { runId: 45, sequence,
+        trajectoryHud: { status: 'RECOGNIZED', stageIndex, title: 'Stage ' + stageIndex,
+          progress: stageIndex + ' / 3', detail: '<em>untrusted</em>' } },
+    })
+    const applied = (sequence: number, success = true, runId = 45) => receive({
+      type: 'poseFrameApplied', payload: { runId, sequence, success },
+    })
+    load(45)
+    send(32, 1)
+    expect(hud.hidden).toBe(true)
+    applied(32, true, 44)
+    expect(hud.hidden).toBe(true)
+    applied(32)
+    expect(hud.hidden).toBe(false)
+    expect(hud.dataset.stage).toBe('1')
+    expect(hud.textContent).toContain('<em>untrusted</em>')
+    expect(hud.querySelector('em')).toBeNull()
+    dispatchToUnity({ type: 'missionPause', payload: { runId: 45 } })
+    expect(hud.querySelector('strong')?.textContent).toBe('Stage 1')
+    dispatchToUnity({ type: 'missionResume', payload: { runId: 45 } })
+    send(33, 2)
+    applied(33, false)
+    expect(hud.dataset.stage).toBe('1')
+    send(40, 2)
+    send(51, 3)
+    applied(51)
+    applied(40)
+    expect(hud.dataset.stage).toBe('3')
+    send(52, 3)
+    load(46)
+    applied(52)
+    expect(hud.hidden).toBe(true)
+    expect(hud.textContent?.trim()).toBe('')
+  })
+
+  it('accepts synchronous WebGL callbacks and clears the strip on stop', () => {
+    const { hud, dispatchToUnity, receive, SendMessage } = hostBridge()
+    const runId = 91
+    dispatchToUnity({ type: 'loadScenario', payload: { runId } })
+    receive({ type: 'scenarioReady', payload: { runId, success: true } })
+    const frame = (sequence: number) => {
+      SendMessage.mockImplementationOnce(() => receive({
+        type: 'poseFrameApplied', payload: { runId, sequence, success: true },
+      }))
+      dispatchToUnity({ type: 'applyPoseBatch', payload: { runId, sequence,
+        trajectoryHud: { status: 'OBSERVING', stageIndex: 0, progress: '12 / 32', title: 'Observing', detail: '' },
+      } })
+    }
+    frame(1)
+    expect(hud.textContent).toContain('12 / 32')
+    dispatchToUnity({ type: 'missionStop', payload: { runId } })
+    frame(2)
+    expect(hud.hidden).toBe(true)
+    expect(hud.textContent?.trim()).toBe('')
+    dispatchToUnity({ type: 'missionStart', payload: { runId } })
+    frame(3)
+    expect(hud.hidden).toBe(false)
+    dispatchToUnity({ type: 'missionState', payload: { runId, state: 'RESET' } })
+    expect(hud.hidden).toBe(true)
   })
 })

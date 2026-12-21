@@ -10,7 +10,8 @@ import { simulationRuntime } from '@/composables/simulationRuntime'
 import { appendExperimentEvent, appendExperimentFrame, archiveError } from '@/services/experimentArchive'
 import { useAuthStore } from '@/stores/auth'
 import { useUnityBridgeStore } from '@/stores/unityBridge'
-import { controlAlgorithmRun, prepareAlgorithmRun, setSimulationPlaybackRate } from '@/api/algorithm'
+import { confirmIntentResponse, controlAlgorithmRun, prepareAlgorithmRun, setSimulationPlaybackRate } from '@/api/algorithm'
+import { routeLocationKey } from 'vue-router'
 import { fetchRuntimeNodes } from '@/api/monitoring'
 import type { AlgorithmRuntimeFrame } from '@/types/mission'
 
@@ -57,11 +58,18 @@ vi.mock('@/services/experimentArchive', async () => {
   }
 })
 vi.mock('@/api/algorithm', () => ({
+  confirmIntentResponse: vi.fn().mockResolvedValue({}),
   prepareAlgorithmRun: vi.fn().mockResolvedValue({}),
   setSimulationPlaybackRate: vi.fn().mockResolvedValue({}),
   controlAlgorithmRun: vi.fn(),
   fetchAlgorithmRunStatus: vi.fn().mockResolvedValue({ state: 'STOPPED', sequence: 0 }),
   fetchAlgorithmFrames: vi.fn().mockResolvedValue([]),
+}))
+vi.mock('@/api/trajectory', () => ({
+  getLabels: vi.fn().mockResolvedValue({
+    class_display_zh: { CLASS_08: '类别八' }, preset_display_zh: { PRESET_08: '样本八' }, stage_display_zh: {},
+    ui_zh: { simulation_11: '11 类仿真', trajectory_mismatch: '请重新生成场景' },
+  }),
 }))
 vi.mock('@/api/monitoring', () => ({ fetchRuntimeNodes: vi.fn().mockResolvedValue([]) }))
 
@@ -88,7 +96,7 @@ interface ViewSetup {
 const wrappers: VueWrapper[] = []
 const scenarioSelector = '.vf-scenario-config:not(.vf-voice-config)'
 
-async function createView(embedded = false) {
+async function createView(embedded = false, trajectory = false) {
   const postToUnity = vi.fn().mockReturnValue('minimal-ui-test-request')
   simulationRuntime.panel.value = {
     postToUnity, postPresentationEnvelope: vi.fn().mockReturnValue(true),
@@ -96,12 +104,15 @@ async function createView(embedded = false) {
   } as unknown as NonNullable<typeof simulationRuntime.panel.value>
   const wrapper = mount(VirtualFleetConfigView, {
     props: { embedded },
-    global: { stubs: { RouterLink: { template: '<a><slot /></a>' } } },
+    global: {
+      stubs: { RouterLink: { template: '<a><slot /></a>' } },
+      provide: { [routeLocationKey as symbol]: { query: trajectory ? { workspace: 'simulation', trajectory: '1' } : {} } },
+    },
   })
   wrappers.push(wrapper)
   await flushPromises()
   const setup = wrapper.vm.$.setupState as unknown as ViewSetup
-  Object.assign(setup.state, { algorithm: 'GB_SFLA_CS', runId: 7001, mission: 'RUNNING', uavCount: 3, usvCount: 3, sequence: 0 })
+  if (!trajectory) Object.assign(setup.state, { algorithm: 'GB_SFLA_CS', runId: 7001, mission: 'RUNNING', uavCount: 3, usvCount: 3, sequence: 0 })
   setup.scenarioReadyRunId = 7001
   await flushPromises()
   return { wrapper, setup, postToUnity }
@@ -159,8 +170,8 @@ describe('VirtualFleetConfigView minimal simulation interface', () => {
     simulationRuntime.recovering.value = false
     archiveError.value = ''
     sessionStorage.clear()
-    localStorage.removeItem('virtual-fleet.enemy-intent.v1:admin')
-    localStorage.removeItem('virtual-fleet.enemy-intent.v1:admin:replay-history')
+    localStorage.removeItem('virtual-fleet.enemy-intent.v2:admin')
+    localStorage.removeItem('virtual-fleet.enemy-intent.v2:admin:replay-history')
     vi.unstubAllGlobals()
     vi.useRealTimers()
   })
@@ -744,13 +755,14 @@ describe('VirtualFleetConfigView minimal simulation interface', () => {
     const initial = await createView()
     Object.assign(initial.setup.state, { algorithm: 'ESCORT_GUARD', mission: 'STOPPED' })
     await flushPromises()
+    expect(initial.wrapper.get('.intent-badge').text()).toBe('11 类仿真')
     await initial.wrapper.get('.enemy-intent-panel input[type="checkbox"]').setValue(true)
     const first = frame(1)
-    first.metrics.enemyIntent = { scenario: 'random', sessionId: 'sample-a' }
+    first.metrics.enemyIntent = { source: 'DATASET_REPLAY', scenario: 'random', sessionId: 'sample-a' }
     initial.setup.currentAlgorithmFrame = first
     await flushPromises()
     const second = frame(2)
-    second.metrics.enemyIntent = { scenario: 'random', sessionId: 'sample-b' }
+    second.metrics.enemyIntent = { source: 'DATASET_REPLAY', scenario: 'random', sessionId: 'sample-b' }
     initial.setup.currentAlgorithmFrame = second
     await flushPromises()
     expect(initial.setup.buildAlgorithmPrepareConfig([]).enemyIntent).toMatchObject({
@@ -871,7 +883,7 @@ describe('VirtualFleetConfigView minimal simulation interface', () => {
     Object.assign(initial.setup.state, { algorithm: 'ESCORT_GUARD', mission: 'STOPPED' })
     await flushPromises()
     await initial.wrapper.get('.enemy-intent-panel input[type="checkbox"]').setValue(true)
-    await initial.wrapper.get('[aria-label="预设轨迹选择"]').setValue('evasion')
+    await initial.wrapper.get('[aria-label="预设轨迹选择"]').setValue('PRESET_11')
     initial.wrapper.unmount()
     wrappers.splice(wrappers.indexOf(initial.wrapper), 1)
     sessionStorage.clear()
@@ -880,6 +892,92 @@ describe('VirtualFleetConfigView minimal simulation interface', () => {
     Object.assign(restored.setup.state, { algorithm: 'ESCORT_GUARD', mission: 'STOPPED' })
     await flushPromises()
     expect((restored.wrapper.get('.enemy-intent-panel input[type="checkbox"]').element as HTMLInputElement).checked).toBe(true)
-    expect((restored.wrapper.get('[aria-label="预设轨迹选择"]').element as HTMLSelectElement).value).toBe('evasion')
+    expect((restored.wrapper.get('[aria-label="预设轨迹选择"]').element as HTMLSelectElement).value).toBe('PRESET_11')
+  })
+
+  it('opens the main 11-class simulation from the deep link without starting a mission', async () => {
+    const { wrapper, setup } = await createView(false, true)
+    expect(setup.state.algorithm).toBe('ESCORT_GUARD')
+    expect(setup.buildAlgorithmPrepareConfig([]).enemyIntent).toMatchObject({
+      enabled: true, model: 'double_99', mode: 'automatic', trajectorySource: 'preset', scenario: 'PRESET_01',
+    })
+    expect(wrapper.get('option[value="PRESET_08"]').text()).toBe('样本八')
+    expect(controlAlgorithmRun).not.toHaveBeenCalled()
+  })
+
+  it('requires regeneration after switching source and confirms the current predicted response only once', async () => {
+    const { wrapper, setup } = await createView(false, true)
+    setup.unityReady = true
+    const sample = frame(1)
+    sample.algorithmCode = 'ESCORT_GUARD'
+    sample.metrics.enemyIntent = {
+      enabled: true, status: 'WAITING', mode: 'automatic', scenario: 'PRESET_01',
+      model: 'double_99', source: 'DATASET_REPLAY', trajectorySource: 'preset',
+    }
+    setup.currentAlgorithmFrame = sample
+    await flushPromises()
+    const start = wrapper.get<HTMLButtonElement>('button[title="编队护航（H）"]')
+    expect(start.element.disabled).toBe(false)
+    await wrapper.get('[aria-label="预设轨迹选择"]').setValue('PRESET_08')
+    expect(start.element.disabled).toBe(true)
+    await wrapper.get('[aria-label="意图识别处置方式"]').setValue('manual')
+    await wrapper.get('input[value="sensor"]').setValue()
+    expect(setup.buildAlgorithmPrepareConfig([]).enemyIntent).toMatchObject({
+      enabled: true, model: 'double_99', mode: 'manual', trajectorySource: 'sensor', scenario: 'PRESET_08',
+    })
+    setup.state.mission = 'RUNNING'
+    setup.currentAlgorithmFrame = {
+      ...sample, sequence: 2, metrics: { enemyIntent: {
+        enabled: true, status: 'RECOGNIZED', mode: 'manual', scenario: 'PRESET_08',
+        model: 'double_99', source: 'SIMULATED_SENSOR', trajectorySource: 'sensor',
+        class_id: 'CLASS_08', confidence: .87, responseAction: 'converge', responseActive: false,
+      } },
+    }
+    await flushPromises()
+    expect(confirmIntentResponse).not.toHaveBeenCalled()
+    await wrapper.get('.confirm-response').trigger('click')
+    await wrapper.get('.confirm-response').trigger('click')
+    expect(confirmIntentResponse).toHaveBeenCalledExactlyOnceWith(7001)
+  })
+
+  it('keeps an active imported run on deep link refresh and permits manual confirmation without reupload', async () => {
+    const sample = frame(42)
+    sample.algorithmCode = 'ESCORT_GUARD'
+    sample.metrics.enemyIntent = {
+      enabled: true, model: 'double_99', source: 'IMPORTED_REPLAY', fileName: 'pair.csv',
+      trajectorySource: 'preset', scenario: 'PRESET_04', status: 'RECOGNIZED', mode: 'manual',
+      class_id: 'CLASS_08', confidence: .87, responseAction: 'converge', responseActive: false,
+      observedFrames: 32, windowLength: 32, replayEnded: true,
+    }
+    sessionStorage.setItem('virtual-fleet.runtime-recovery.v1:admin', JSON.stringify({
+      version: 1, userScope: 'admin', savedAt: new Date().toISOString(),
+      state: { algorithm: sample.algorithmCode, runId: 7001, mission: 'RUNNING',
+        uavCount: 3, usvCount: 3, uavSpeed: 5, usvSpeed: 3, sequence: 42 },
+      savedScenario: { runId: 7001 }, currentAlgorithmFrame: sample,
+      initialScenarioPoses: [], plannedScenarioPoses: [], cameraMode: 'overview',
+    }))
+    const { wrapper, setup } = await createView(false, true)
+    const setEscortRanges = vi.fn()
+    Object.assign(simulationRuntime.panel.value!, { setEscortRanges })
+    useUnityBridgeStore().channels.VIRTUAL_FLEET.capabilities = ['escort-ranges']
+    setup.unityReady = true
+    await flushPromises()
+    expect(setEscortRanges).toHaveBeenLastCalledWith(false)
+    const ringToggle = wrapper.get('.vf-ring-toggle')
+    const ringInput = wrapper.get('.vf-ring-legend .outer input')
+    const send = simulationRuntime.panel.value!.postToUnity
+    expect(ringToggle.attributes('aria-pressed')).toBe('true')
+    await ringInput.setValue('200')
+    expect(send).toHaveBeenCalledWith('referenceRings', expect.objectContaining({ outerM: 200, innerM: 32 }))
+    await wrapper.get('.vf-ring-legend .inner button').trigger('click')
+    expect(send).toHaveBeenCalledWith('referenceRings', expect.objectContaining({ inner: false, outer: true }))
+    await ringToggle.trigger('click')
+    expect(send).toHaveBeenCalledWith('referenceRings', expect.objectContaining({ enabled: false }))
+    expect(ringInput.attributes('disabled')).toBeDefined()
+    expect(wrapper.find('[aria-label="护航范围"]').exists()).toBe(false)
+    expect(wrapper.get('.enemy-intent-result').text()).toContain('pair.csv')
+    expect(prepareAlgorithmRun).not.toHaveBeenCalled()
+    await wrapper.get('.confirm-response').trigger('click')
+    expect(confirmIntentResponse).toHaveBeenCalledExactlyOnceWith(7001)
   })
 })

@@ -96,6 +96,13 @@ def update_simulation_playback(config: dict, command: dict) -> None:
     config["simulationPlaybackRate"] = rate
 
 
+def confirm_simulation_response(adapter, config, state):
+    if state == "RUNNING" and config.get("standaloneVirtualSimulation") is True:
+        confirm = getattr(adapter.base, "confirm_response", None)
+        if confirm is not None:
+            confirm()
+
+
 def next_runtime_frame(adapter, config: dict) -> dict:
     # Keep every physics/model step intact; only the delay between steps changes.
     frame = _normalize_frame_device_codes(adapter.step().to_dict())
@@ -299,6 +306,8 @@ def v1_main(args: argparse.Namespace, adapter, config: dict) -> int:
         if command is not None:
             if isinstance(command, MalformedProtocolInput):
                 protocol_error("MALFORMED_MESSAGE", command.detail)
+            elif isinstance(command, dict) and command.get("kind") == "SIMULATION_INTENT_CONFIRM":
+                confirm_simulation_response(adapter, config, state)
             elif isinstance(command, dict) and command.get("kind") == "SIMULATION_PLAYBACK_RATE":
                 try:
                     update_simulation_playback(config, command)
@@ -514,6 +523,11 @@ def build_adapter(algorithm: str, run_id: int, config: dict):
         if config.get("forwardScout") is True:
             from app.adapters.forward_scout import ForwardScoutAdapter
             adapter = ForwardScoutAdapter(run_id, planner_config)
+        elif isinstance(intent_config, dict) and intent_config.get("enabled") is True and (
+                intent_config.get("model") == "double_99" or "trajectorySource" in intent_config
+                or str(intent_config.get("scenario", "")).startswith("PRESET_")):
+            from app.adapters.trajectory_escort import TrajectoryEscortAdapter
+            adapter = TrajectoryEscortAdapter(run_id, planner_config)
         elif isinstance(intent_config, dict) and intent_config.get("enabled") is True:
             try:
                 from app.adapters.intent_escort import IntentEscortAdapter
@@ -598,6 +612,9 @@ def main() -> int:
             except queue.Empty:
                 break
             action = str(command.get("action", "")).upper()
+            if command.get("kind") == "SIMULATION_INTENT_CONFIRM":
+                confirm_simulation_response(adapter, config, state)
+                continue
             if command.get("kind") == "SIMULATION_PLAYBACK_RATE":
                 try:
                     update_simulation_playback(config, command)

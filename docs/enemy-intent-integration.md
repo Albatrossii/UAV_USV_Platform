@@ -1,5 +1,7 @@
 # GBCSSFLA 与双敌艇意图识别（2026-11-17）
 
+> 本文记录历史五类配置。主界面当前使用 [11 分类轨迹识别与三阶段队形演示](trajectory-demo.md)。
+
 来源为用户提供的 `GBCSSFLA+意图识别26-11-17.rar`。四个原始文件原样保存在
 `algorithm-service/app/vendor/intent_20261117/`，SHA256 见其中的 `manifest.json`；不使用包内的 Python 字节码缓存。
 

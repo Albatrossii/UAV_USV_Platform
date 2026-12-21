@@ -44,13 +44,57 @@ export interface VirtualPoseBatchPayload {
   vehicles: VirtualPoseInput[]
   targets: VirtualPoseInput[]
   responseOverview?: boolean
+  trajectoryHud?: TrajectoryHud
   returnInfrastructure?: ReturnInfrastructure
+}
+
+interface TrajectoryHud {
+  highlight: 0 | 1 | 2
+  status: string
+  stageIndex: number
+  progress: string
+  title: string
+  detail: string
+}
+
+function trajectoryHud(frame: AlgorithmRuntimeFrame): TrajectoryHud | undefined {
+  const intent = frame.metrics?.enemyIntent as Record<string, unknown> | undefined
+  if (intent?.enabled !== true || intent.model !== 'double_99') return
+  const status = String(intent.status)
+  if (!['WAITING', 'OBSERVING', 'CLASSIFYING', 'RECOGNIZED', 'ERROR'].includes(status)) return
+
+  // Send only presentation fields. The simulation maps all labels from its
+  // external configuration and owns the current stage, including manual holds.
+  const label = (value: unknown, fallback: string) => typeof value === 'string' && value.trim() ? value.trim() : fallback
+  const recognized = status === 'RECOGNIZED'
+  const index = Number(intent.stageIndex)
+  const stageIndex = recognized && Number.isInteger(index) && index >= 1 && index <= 3 ? index : 0
+  const observed = Math.min(32, Math.max(0, Math.trunc(finiteOr(intent.observedFrames, 0))))
+  const confidence = finiteOr(intent.confidence, NaN)
+  const detail = recognized ? [
+    label(intent.intentName, String(intent.class_id ?? '')),
+    confidence >= 0 && confidence <= 1 ? (confidence * 100).toFixed(2) + '%' : '',
+    intent.responseActive ? label(intent.responseName, String(intent.responseAction ?? '')) : '',
+  ].filter(Boolean).join(' · ') : ''
+  return {
+    status,
+    stageIndex,
+    highlight: !stageIndex ? 0 :
+      ['MODE_COOP_CONVERGE', 'MODE_SHOW_RESULT'].includes(String(intent.stage)) ? 2 :
+      ['MODE_ARC_FORMATION', 'MODE_PERIMETER_OBS'].includes(String(intent.stage)) ? 1 : 0,
+    progress: stageIndex ? `${stageIndex} / 3` : `${observed} / 32`,
+    title: stageIndex ? label(intent.stageName, String(intent.stage ?? status)) : label(intent.statusName, status),
+    detail,
+  }
 }
 
 // This cue belongs to the replay viewer. Repeating it with each matching
 // frame lets the renderer recover even if the first frame was coalesced.
 export function usesResponseOverview(frame: AlgorithmRuntimeFrame) {
   const intent = frame.metrics?.enemyIntent as Record<string, unknown> | undefined
+  if (intent?.model === 'double_99') {
+    return intent.enabled === true && ['WAITING', 'OBSERVING', 'CLASSIFYING', 'RECOGNIZED'].includes(String(intent.status))
+  }
   return intent?.enabled === true && intent.source === 'DATASET_REPLAY' && intent.status === 'RECOGNIZED'
 }
 
@@ -275,6 +319,7 @@ export function adaptVirtualAlgorithmFrame(
   const infrastructure = frame.metrics?.returnInfrastructure
   const returnInfrastructure = infrastructure == null ? undefined
     : toGlobalReturnInfrastructure(readReturnInfrastructure(infrastructure), options.fleetOrigin)
+  const hud = trajectoryHud(frame)
 
   return {
     payload: {
@@ -286,6 +331,7 @@ export function adaptVirtualAlgorithmFrame(
       vehicles,
       targets,
       ...(usesResponseOverview(frame) ? { responseOverview: true } : {}),
+      ...(hud ? { trajectoryHud: hud } : {}),
       ...(returnInfrastructure ? { returnInfrastructure } : {}),
     },
     nextState,

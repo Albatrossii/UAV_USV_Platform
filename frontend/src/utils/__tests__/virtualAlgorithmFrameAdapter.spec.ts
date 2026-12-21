@@ -10,6 +10,51 @@ const frame = (coordinateFrame: 'FLEET_LOCAL_ENU' | 'GLOBAL_ENU') => ({
     { code: 'THREAT-001', type: 'THREAT_TARGET', x: 5, y: 6, z: 0, heading: 270, visible: true }],
 } as AlgorithmRuntimeFrame)
 describe('original algorithm pose compatibility', () => {
+  it.each([
+    ['MODE_CRUISE', 0], ['MODE_CONTINUOUS_OBS', 0], ['MODE_ARC_FORMATION', 1],
+    ['MODE_PERIMETER_OBS', 1], ['MODE_COOP_CONVERGE', 2], ['MODE_SHOW_RESULT', 2],
+  ])('selects the ring from the neutral stage %s', (stage, highlight) => {
+    const input = frame('GLOBAL_ENU')
+    input.metrics = { enemyIntent: { enabled: true, model: 'double_99', status: 'RECOGNIZED',
+      stageIndex: 2, stage, stageName: 'custom' } }
+    expect(adaptVirtualAlgorithmFrame(input).payload.trajectoryHud?.highlight).toBe(highlight)
+  })
+  it.each(['DATASET_REPLAY', 'SIMULATED_SENSOR', 'IMPORTED_REPLAY'])(
+    'frames both observed targets and labels the same WebGL pose for %s', source => {
+      const input = frame('GLOBAL_ENU')
+      input.targets.push({ ...input.targets[1]!, code: 'THREAT-002', x: 105, y: 106 })
+      const intent = { enabled: true, model: 'double_99', source, status: 'OBSERVING',
+        statusName: 'Observing', observedFrames: 12, windowLength: 32 }
+      input.metrics = { enemyIntent: intent }
+      const observation = adaptVirtualAlgorithmFrame(input).payload
+      expect(observation.responseOverview).toBe(true)
+      expect(observation.targets.map(t => t.deviceCode)).toEqual(['PROTECTED-001', 'THREAT-001', 'THREAT-002'])
+      expect(observation.targets[2]).toMatchObject({ eastM: 105, northM: 106, state: 'THREAT_TARGET' })
+      expect(observation.trajectoryHud).toMatchObject({ progress: '12 / 32', title: 'Observing', detail: '' })
+      const recognized = { ...intent, status: 'RECOGNIZED', observedFrames: 32, stageIndex: 0,
+        class_id: 'CLASS_09', intentName: 'Class IX', responseName: 'Group', responseActive: false,
+        statusName: 'Awaiting input', confidence: .875 }
+      input.metrics = { enemyIntent: recognized }
+      expect(adaptVirtualAlgorithmFrame(input).payload.trajectoryHud).toMatchObject({
+        stageIndex: 0, title: 'Awaiting input', detail: 'Class IX · 87.50%',
+      })
+      for (const stageIndex of [1, 2, 3]) {
+        input.sequence += 18
+        input.metrics = { enemyIntent: {
+          ...recognized, responseActive: true, stageIndex, stageName: 'Phase ' + stageIndex,
+        } }
+        const active = adaptVirtualAlgorithmFrame(input).payload
+        expect(active.trajectoryHud).toEqual({
+          status: 'RECOGNIZED', stageIndex, highlight: 0, progress: stageIndex + ' / 3',
+          title: 'Phase ' + stageIndex, detail: 'Class IX · 87.50% · Group',
+        })
+        expect(active.targets).toEqual(observation.targets)
+      }
+      input.metrics = { enemyIntent: { ...intent, status: 'CANCELLED' } }
+      expect(adaptVirtualAlgorithmFrame(input).payload.trajectoryHud).toBeUndefined()
+    },
+  )
+
   it('carries the response camera cue through skipped frames without changing replay poses', () => {
     const input = frame('GLOBAL_ENU')
     const original = adaptVirtualAlgorithmFrame(input)

@@ -89,7 +89,10 @@ describe('enemy intent presentation', () => {
     let history = emptyEnemyTracks()
     for (let i = 0; i < 1250; i++) history = appendEnemyTracks(history, replayFrame(i))
     expect(history.tracks[0]?.points).toHaveLength(1200)
-    expect(intentProbabilities({ strike: .49, surveillance: .47, tracking: NaN })[0]).toEqual({ code: 'strike', name: '打击', value: .49 })
+    expect(intentProbabilities({ CLASS_09: .49, CLASS_10: .47, CLASS_03: NaN })).toEqual([
+      { code: 'CLASS_09', name: 'CLASS_09', value: .49 },
+      { code: 'CLASS_10', name: 'CLASS_10', value: .47 },
+    ])
   })
   it('grows the visible path, supports hiding it, and exposes no early prediction', async () => {
     const wrapper = mount(EnemyIntentTelemetry, { props: { frame: frame(), missionState: 'RUNNING' } })

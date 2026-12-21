@@ -1,0 +1,8 @@
+{
+  "checkpoint": "../trajectory-local/model.pt",
+  "samples_csv": "../trajectory-local/samples.csv",
+  "local_labels": "local_labels.json",
+  "preset_column": "preset_id",
+  "preset_groups": [],
+  "csv_encoding": "utf-8-sig"
+}

@@ -14,7 +14,7 @@ import type { UnityPresentationOutgoing } from '@/types/voiceControl'
 
 const RUNTIME_SCOPE = 'VIRTUAL_FLEET' as const
 const RUNTIME_INSTANCE_ID = 'virtual-fleet-unity-01'
-const WEBGL_SOURCE = '/unity-virtual-fleet/index.html?embedded=1&build=20261219-p1-ea05cb3'
+const WEBGL_SOURCE = '/unity-virtual-fleet/index.html?embedded=1&build=20261221-reference-rings'
 
 const emit = defineEmits<{
   unityReady: []
@@ -305,7 +305,8 @@ function reload() {
 defineExpose({
   setEscortRanges(visible: boolean) {
     const frame = iframeRef.value?.contentWindow as UnityFrameWindow | null
-    frame?.uavUsvUnityInstance?.SendMessage?.('WebCommandBridge', 'SetEscortRanges', visible ? '1' : '0')
+    // WebCommandBridge is a component installed on the PlatformBridge GameObject.
+    frame?.uavUsvUnityInstance?.SendMessage?.('PlatformBridge', 'SetEscortRanges', visible ? '1' : '0')
   },
   postToUnity,
   postPresentationEnvelope,

@@ -45,6 +45,12 @@ public class AlgorithmRuntimeController {
         return ApiResponse.success(manager.setPlaybackRate(runId, request.rate()));
     }
 
+    @PostMapping("/{runId}/intent-response")
+    @PreAuthorize("hasRole('ADMIN')")
+    public ApiResponse<AlgorithmRuntimeStatusResponse> confirmIntentResponse(@PathVariable Long runId) {
+        return ApiResponse.success(manager.confirmIntentResponse(runId));
+    }
+
     @PostMapping("/{runId}/threat")
     @PreAuthorize("hasRole('ADMIN')")
     public ApiResponse<AlgorithmRuntimeStatusResponse> placeThreat(@PathVariable Long runId, @Valid @RequestBody ThreatPlacementRequest request) {

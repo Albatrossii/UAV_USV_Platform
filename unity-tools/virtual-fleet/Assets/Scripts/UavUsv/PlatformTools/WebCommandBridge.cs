@@ -193,6 +193,11 @@ namespace UavUsv.PlatformTools
             if (EnsureObserver()) observer.ShowEscortRanges = value == "1";
         }
 
+        public void SetReferenceRings(string value)
+        {
+            if (EnsureObserver()) observer.ConfigureReferenceRings(value);
+        }
+
         private bool EnsureObserver()
         {
             if (observer)

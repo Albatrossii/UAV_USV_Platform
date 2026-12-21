@@ -303,8 +303,34 @@ public class AlgorithmRuntimeManager {
         public DeviceCommandTimeoutException(String message) { super(message); }
     }
 
+    public synchronized AlgorithmRuntimeStatusResponse confirmIntentResponse(Long runId) {
+        RuntimeHandle handle = requireHandle(runId);
+        AlgorithmRuntimeStatusResponse current = status(runId);
+        JsonNode frame = current.latestFrame();
+        JsonNode intent = frame == null ? null : frame.path("metrics").path("enemyIntent");
+        if (!handle.standaloneVirtualSimulation || !"ESCORT_GUARD".equals(baseAlgorithmCode(handle.algorithmCode))
+                || !"RUNNING".equals(current.state()) || intent == null
+                || !"double_99".equals(intent.path("model").asText())
+                || !"manual".equals(intent.path("mode").asText())
+                || !"RECOGNIZED".equals(intent.path("status").asText())
+                || intent.path("responseActive").asBoolean() || intent.path("operatorOverride").asBoolean()) {
+            throw new BusinessException(ErrorCode.BAD_REQUEST, "INTENT_RESPONSE_NOT_PENDING");
+        }
+        // The client can only release the pending visualization, never select a target or movement.
+        send(handle, Map.of("kind", "SIMULATION_INTENT_CONFIRM"));
+        return status(runId);
+    }
+
+    private void requireMutableTargets(RuntimeHandle handle) {
+        JsonNode frame = handle.latestFrame.get();
+        if (frame != null && "double_99".equals(frame.at("/metrics/enemyIntent/model").asText())) {
+            throw new BusinessException(ErrorCode.BAD_REQUEST, "FORMATION_DISPLAY_ONLY");
+        }
+    }
+
     public AlgorithmRuntimeStatusResponse placeThreat(Long runId, double x, double y) {
         RuntimeHandle handle = requireHandle(runId);
+        requireMutableTargets(handle);
         if (voiceBridge != null && voiceBridge.v1(handle.voiceContext)) throw new VoiceFailure(422, "UNSUPPORTED_CAPABILITY");
         if (voiceBridge != null && handle.voiceContext != null) voiceBridge.guard(handle.voiceContext);
         if (!"ESCORT_GUARD".equals(baseAlgorithmCode(handle.algorithmCode))) {
@@ -316,6 +342,7 @@ public class AlgorithmRuntimeManager {
 
     public AlgorithmRuntimeStatusResponse activateCapture(Long runId, String threatCode) {
         RuntimeHandle handle = requireHandle(runId);
+        requireMutableTargets(handle);
         if (voiceBridge != null && voiceBridge.v1(handle.voiceContext)) throw new VoiceFailure(422, "UNSUPPORTED_CAPABILITY");
         if (voiceBridge != null && handle.voiceContext != null) voiceBridge.guard(handle.voiceContext);
         if (!"ESCORT_GUARD".equals(baseAlgorithmCode(handle.algorithmCode))) {

@@ -1,8 +1,33 @@
 import type { AlgorithmRuntimeFrame, AlgorithmTargetFrame } from '@/types/mission'
+import type { Labels } from '@/api/trajectory'
 
-export const intentNames: Record<string, string> = {
-  assembly: '集结', evasion: '规避', strike: '打击', surveillance: '监视', tracking: '跟踪',
+export const presetIds = Array.from({ length: 11 }, (_, i) => 'PRESET_' + String(i + 1).padStart(2, '0'))
+export const isIntentScenario = (scenario: unknown): scenario is string =>
+  typeof scenario === 'string' && (scenario === 'random' || presetIds.includes(scenario))
+
+export function intentDisplay(labels: Labels | undefined, field: keyof Labels, value: unknown) {
+  const key = typeof value === 'string' ? value : ''
+  return labels?.[field]?.[key]?.trim() || key
 }
+
+export function intentClassName(result: Record<string, unknown>, labels?: Labels) {
+  const id = String(result.class_id ?? result.intent ?? '')
+  return labels?.class_display_zh?.[id]?.trim() || String(result.intentName || id)
+}
+
+export function intentStageName(result: Record<string, unknown>, labels?: Labels) {
+  const id = String(result.stage || '')
+  return labels?.stage_display_zh?.[id]?.trim() || String(result.stageName || id)
+}
+
+export function intentSourceLabel(result: Record<string, unknown>, labels?: Labels) {
+  const key = result.source === 'IMPORTED_REPLAY' ? 'source_imported'
+    : result.source === 'SIMULATED_SENSOR' ? 'source_sensor' : 'source_preset'
+  const source = intentDisplay(labels, 'ui_zh', key)
+  return result.synthetic ? source + ' · ' + intentDisplay(labels, 'ui_zh', 'synthetic') : source
+}
+
+// Keep archived five-class runs readable without exposing their old command choices.
 export function stagedIntentResponseLabel(result: Record<string, unknown> | undefined) {
   switch (result?.responseStage) {
     case 'WAITING_FOR_GUARD':
@@ -21,7 +46,14 @@ export function stagedIntentResponseLabel(result: Record<string, unknown> | unde
   }
 }
 
-export function intentResponseLabel(result: Record<string, unknown>) {
+export function intentResponseLabel(result: Record<string, unknown>, labels?: Labels) {
+  if (result.class_id) {
+    const action = intentDisplay(labels, 'ui_zh', 'formation_' + result.responseAction)
+    if (result.operatorOverride) return intentDisplay(labels, 'ui_zh', 'response_cancelled')
+    const status = result.responseComplete ? 'response_done' :
+      result.mode === 'manual' && !result.responseActive ? 'waiting_response' : 'response_running'
+    return intentDisplay(labels, 'ui_zh', status) + ' · ' + action
+  }
   if (result.operatorOverride) return '人工接管'
   if (result.mode === 'manual' || result.responseAction === 'manual') return '等待人工指令'
   const stage = stagedIntentResponseLabel(result)
@@ -31,29 +63,29 @@ export function intentResponseLabel(result: Record<string, unknown>) {
   return result.pendingAction ? `${action} · 等待进入感知范围后执行` : `自动处置 · ${action}`
 }
 
-export function importedReplayStatus(value: unknown) {
+export function importedReplayStatus(value: unknown, labels?: Labels) {
   if (!value || typeof value !== 'object') return null
   const result = value as Record<string, unknown>
   if (result.enabled !== true || result.source !== 'IMPORTED_REPLAY' || result.status !== 'RECOGNIZED'
-    || result.observedFrames !== 32 || result.windowLength !== 32 || typeof result.intent !== 'string') return null
-  const intent = result.intent
-  if (!Object.prototype.hasOwnProperty.call(intentNames, intent)) return null
-  const appearance = result.responseAction === 'capture' || result.responseAction === 'guard'
+    || result.observedFrames !== 32 || result.windowLength !== 32) return null
+  const intent = result.class_id ?? result.intent
+  if (typeof intent !== 'string' || !intent) return null
+  const appearance = result.responseAction === 'capture' || result.responseAction === 'guard' || result.responseAction === 'converge'
     ? result.responseAction : 'escort'
   const { replayedFrames, totalReplayFrames } = result
   const progress = typeof replayedFrames === 'number' && Number.isSafeInteger(replayedFrames)
     && typeof totalReplayFrames === 'number' && Number.isSafeInteger(totalReplayFrames)
     && totalReplayFrames >= 32 && replayedFrames >= 32 && replayedFrames <= totalReplayFrames
     ? { current: replayedFrames, total: totalReplayFrames } : null
-  return { appearance, label: intentResponseLabel(result), intent, intentName: intentNames[intent], ended: result.replayEnded === true, progress }
+  return { appearance, label: intentResponseLabel(result, labels), intent, intentName: intentClassName(result, labels), ended: result.replayEnded === true, progress }
 }
 
-export function intentProbabilities(value: unknown) {
-  const record = value && typeof value === 'object' ? value as Record<string, unknown> : {}
-  return Object.entries(intentNames).map(([code, name]) => ({
-    code, name, value: typeof record[code] === 'number' && Number.isFinite(record[code])
-      ? Math.min(1, Math.max(0, Number(record[code]))) : 0,
-  })).sort((a, b) => b.value - a.value)
+export function intentProbabilities(value: unknown, labels?: Labels) {
+  if (!value || typeof value !== 'object') return []
+  return Object.entries(value).flatMap(([code, score]) =>
+    typeof score === 'number' && Number.isFinite(score) && score >= 0 && score <= 1
+      ? [{ code, name: intentDisplay(labels, 'class_display_zh', code), value: score }] : [])
+    .sort((a, b) => b.value - a.value)
 }
 
 export interface EnemyTrack {

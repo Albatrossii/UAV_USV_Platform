@@ -2,6 +2,22 @@ import { mount } from '@vue/test-utils'
 import { describe, expect, it } from 'vitest'
 import EnemyIntentPanel from './EnemyIntentPanel.vue'
 
+const labels = {
+  class_display_zh: { CLASS_08: '类别八' },
+  preset_display_zh: { PRESET_01: '样本甲', PRESET_10: '样本乙' },
+  stage_display_zh: { MODE_ARC_FORMATION: '第一段', MODE_COOP_CONVERGE: '第二段', MODE_SHOW_RESULT: '第三段' },
+  ui_zh: {
+    simulation_11: '11 类仿真', simulation_commands: '准备', confirm_response: '确认执行', formation_converge: '协同收敛队形',
+    source_preset: '预设轨迹', source_sensor: '场景感知', sensor_live: '实时', waiting_response: '等待确认',
+    classifying: '模型判别中', response_running: '播放中', stages: '阶段', frames: '帧', synthetic: '合成数据',
+  },
+}
+const prediction = {
+  enabled: true, status: 'RECOGNIZED', model: 'double_99', class_id: 'CLASS_08', confidence: .784,
+  source: 'DATASET_REPLAY', synthetic: true, observedFrames: 32, windowLength: 32, stageIndex: 0,
+  stages: ['MODE_ARC_FORMATION', 'MODE_COOP_CONVERGE', 'MODE_SHOW_RESULT'], responseAction: 'converge',
+}
+
 describe('EnemyIntentPanel', () => {
   it('omits the dataset and historical results disclosures', () => {
     const wrapper = mount(EnemyIntentPanel, { props: {
@@ -26,29 +42,34 @@ describe('EnemyIntentPanel', () => {
     expect(wrapper.find('[role="status"]').exists()).toBe(false)
   })
 
-  it('keeps trajectory-source previews local and emits only supported preset values', async () => {
+  it('uses eleven externally named presets in the main panel and emits the observation source', async () => {
     const wrapper = mount(EnemyIntentPanel, { props: {
-      modelValue: { enabled: true, mode: 'manual', scenario: 'surveillance' },
+      modelValue: { enabled: true, mode: 'manual', scenario: 'PRESET_01' }, labels,
     } })
     const select = '[aria-label="预设轨迹选择"]'
-    expect(wrapper.get(select).findAll('option').map(option => [option.element.value, option.text()])).toEqual([
-      ['random', '随机轮换'], ['assembly', '集结态势'], ['evasion', '规避态势'],
-      ['strike', '打击态势'], ['surveillance', '监视态势'], ['tracking', '跟踪态势'],
+    expect(wrapper.text()).toContain('11 类仿真')
+    expect(wrapper.text()).not.toMatch(/5 类仿真|11 类离线回看/)
+    expect(wrapper.get(select).findAll('option').map(option => option.element.value)).toEqual([
+      'random', ...Array.from({ length: 11 }, (_, i) => 'PRESET_' + String(i + 1).padStart(2, '0')),
     ])
+    expect(wrapper.get('option[value="PRESET_01"]').text()).toBe('样本甲')
+    expect(wrapper.get('option[value="PRESET_10"]').text()).toBe('样本乙')
+    expect(wrapper.get('option[value="PRESET_11"]').text()).toBe('PRESET_11')
     expect(wrapper.text()).toContain('外部轨迹导入（CSV / JSON）')
     await wrapper.get('input[value="sensor"]').setValue()
-    expect(wrapper.text()).toContain('雷达、光电与 AIS')
+    expect(wrapper.emitted('update:modelValue')?.[0]?.[0]).toMatchObject({ trajectorySource: 'sensor' })
+    await wrapper.setProps({ modelValue: { enabled: true, mode: 'manual', scenario: 'PRESET_01', trajectorySource: 'sensor' } })
     expect(wrapper.find(select).exists()).toBe(false)
-    expect(wrapper.emitted('update:modelValue')).toBeUndefined()
     await wrapper.get('input[value="preset"]').setValue()
-    expect((wrapper.get(select).element as HTMLSelectElement).value).toBe('surveillance')
-    await wrapper.get(select).setValue('tracking')
-    expect(wrapper.emitted('update:modelValue')).toEqual([[{ enabled: true, mode: 'manual', scenario: 'tracking' }]])
+    expect(wrapper.emitted('update:modelValue')?.[1]?.[0]).toMatchObject({ trajectorySource: 'preset' })
+    await wrapper.setProps({ modelValue: { enabled: true, mode: 'manual', scenario: 'PRESET_01', trajectorySource: 'preset' } })
+    await wrapper.get(select).setValue('PRESET_11')
+    expect(wrapper.emitted('update:modelValue')?.[2]?.[0]).toMatchObject({ scenario: 'PRESET_11' })
   })
 
   it('shows observation progress before a prediction and locks configuration during a run', () => {
     const wrapper = mount(EnemyIntentPanel, { props: {
-      modelValue: { enabled: true, mode: 'automatic', scenario: 'strike' }, locked: true,
+      modelValue: { enabled: true, mode: 'automatic', scenario: 'PRESET_10' }, locked: true,
       metrics: { enemyIntent: { enabled: true, status: 'OBSERVING', observedFrames: 16, windowLength: 32, progress: 50 } },
     } })
     expect(wrapper.get('[role="status"]').text()).toContain('16/32 帧')
@@ -56,33 +77,44 @@ describe('EnemyIntentPanel', () => {
     expect(wrapper.findAll('select').every(select => select.attributes('disabled') !== undefined)).toBe(true)
   })
 
-  it('distinguishes model probability, pending action and dataset replay', () => {
+  it('renders the model result after classification and uses only server-reported stage changes', async () => {
     const wrapper = mount(EnemyIntentPanel, { props: {
-      modelValue: { enabled: true, mode: 'automatic', scenario: 'strike' },
-      metrics: { enemyIntent: {
-        enabled: true, status: 'RECOGNIZED', intentName: '打击', confidence: .49,
-        mode: 'automatic', responseAction: 'capture', pendingAction: 'capture',
-        probabilities: { strike: .49, surveillance: .47, tracking: .04 },
-      } },
+      modelValue: { enabled: true, mode: 'automatic', scenario: 'PRESET_01' }, labels,
+      metrics: { enemyIntent: { enabled: true, status: 'CLASSIFYING', observedFrames: 32, windowLength: 32 } },
     } })
+    expect(wrapper.get('[aria-current="step"]').text()).toContain('模型判别')
+    expect(wrapper.get('[role="status"]').text()).toContain('32/32 帧')
+    expect(wrapper.find('.enemy-intent-recognized').exists()).toBe(false)
+    for (const stageIndex of [1, 2, 3]) {
+      await wrapper.setProps({ metrics: { enemyIntent: { ...prediction, mode: 'automatic', responseActive: true, stageIndex } } })
+      expect(wrapper.get('.response-stages [aria-current="step"]').text()).toContain(
+        ['第一段', '第二段', '第三段'][stageIndex - 1],
+      )
+    }
     const text = wrapper.get('[role="status"]').text()
-    expect(text).toContain('打击 49.0%')
-    expect(text).toContain('等待进入感知范围后执行')
-    expect(text).toContain('非实机在线识别')
+    expect(text).toContain('类别八')
+    expect(text).toContain('78.40%')
+    expect(text).toContain('协同收敛队形')
+    expect(text).toContain('合成数据')
+    expect(wrapper.find('.enemy-intent-probabilities').exists()).toBe(false)
+    expect(wrapper.find('.confirm-response').exists()).toBe(false)
     expect(wrapper.get('[aria-current="step"]').text()).toContain('策略响应')
   })
 
-  it('marks recognition complete while a manual response awaits an operator', () => {
+  it('marks recognition complete and only confirms a manual response on user action', async () => {
     const wrapper = mount(EnemyIntentPanel, { props: {
-      modelValue: { enabled: true, mode: 'manual', scenario: 'random' },
-      metrics: { enemyIntent: {
-        enabled: true, status: 'RECOGNIZED', intentName: '集结', confidence: .971,
-        mode: 'manual', responseAction: 'manual',
-      } },
+      modelValue: { enabled: true, mode: 'manual', scenario: 'random' }, labels, canRespond: true,
+      metrics: { enemyIntent: { ...prediction, mode: 'manual', source: 'SIMULATED_SENSOR' } },
     } })
-    expect(wrapper.get('[role="status"]').text()).toContain('等待人工指令')
+    expect(wrapper.get('[role="status"]').text()).toContain('等待确认')
+    expect(wrapper.get('[role="status"]').text()).toContain('场景感知')
     expect(wrapper.findAll('.completed')[2]?.text()).toBe('✓模型判别')
     expect(wrapper.get('[aria-current="step"]').text()).toContain('策略响应')
+    expect(wrapper.emitted('respond')).toBeUndefined()
+    await wrapper.get('.confirm-response').trigger('click')
+    expect(wrapper.emitted('respond')).toHaveLength(1)
+    await wrapper.setProps({ metrics: { enemyIntent: { ...prediction, mode: 'manual', responseActive: true } } })
+    expect(wrapper.find('.confirm-response').exists()).toBe(false)
   })
 
   it('shows the successive guard and capture stages of automatic strike response', async () => {

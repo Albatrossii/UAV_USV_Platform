@@ -1,5 +1,6 @@
 <script setup lang="ts">
-import { computed, nextTick, onActivated, onBeforeUnmount, onDeactivated, onMounted, provide, reactive, ref, shallowRef, watch } from 'vue'
+import { computed, inject, nextTick, onActivated, onBeforeUnmount, onDeactivated, onMounted, provide, reactive, ref, shallowRef, watch } from 'vue'
+import { routeLocationKey } from 'vue-router'
 import {
   AudioLines,
   ChevronRight,
@@ -25,7 +26,11 @@ import CompactNodeViewBar from '@/components/monitoring/CompactNodeViewBar.vue'
 import CommandGroupSummary from '@/components/monitoring/CommandGroupSummary.vue'
 import EnemyIntentPanel, { type EnemyIntentConfig } from '@/components/monitoring/EnemyIntentPanel.vue'
 import EnemyIntentTelemetry from '@/components/monitoring/EnemyIntentTelemetry.vue'
-import { appendEnemyTracks, emptyEnemyTracks, importedReplayStatus, intentNames, showsEnemyTracks } from '@/utils/enemyIntentPresentation'
+import {
+  appendEnemyTracks, emptyEnemyTracks, importedReplayStatus, intentClassName, intentDisplay, intentStageName,
+  isIntentScenario, showsEnemyTracks,
+} from '@/utils/enemyIntentPresentation'
+import { getLabels, type Labels } from '@/api/trajectory'
 import { nodeMonitoringKey, useNodeMonitoring } from '@/composables/useNodeMonitoring'
 import { buildNodeCommunicationRows } from '@/utils/nodeCommunication'
 import { ApiClientError } from '@/api/http'
@@ -42,6 +47,7 @@ import {
   type SimulationTacticalNotice,
 } from '@/composables/simulationRuntime'
 import {
+  confirmIntentResponse,
   controlAlgorithmRun,
   fetchAlgorithmFrames,
   fetchAlgorithmRunStatus,
@@ -155,7 +161,12 @@ function loadRuntimeRecovery(): VirtualFleetRecoverySnapshot | null {
   }
 }
 
-const restoredRuntime = loadRuntimeRecovery()
+const route = inject(routeLocationKey, null)
+const recovery = loadRuntimeRecovery()
+const restoredIntentLocked = ['RUNNING', 'PAUSED', 'COMPLETING'].includes(recovery?.state.mission ?? '')
+const openTrajectory = route?.query.workspace === 'simulation' && route.query.trajectory === '1' && !restoredIntentLocked
+// A deep link may replace a stopped preview, never a running simulation.
+const restoredRuntime = openTrajectory ? null : recovery
 
 const unityPanel = simulationRuntime.panel
 const recoveringScene = simulationRuntime.recovering
@@ -236,7 +247,10 @@ const commandTargetCount = ref(restoredRuntime?.currentAlgorithmFrame?.metrics?.
 const restoredForwardScout = restoredRuntime?.currentAlgorithmFrame?.metrics?.forwardScout as ForwardScoutMetrics | undefined
 const forwardScoutEnabled = ref(restoredForwardScout?.enabled === true)
 const restoredEnemyIntent = restoredRuntime?.currentAlgorithmFrame?.metrics?.enemyIntent as Record<string, unknown> | undefined
-const intentPreferenceKey = `virtual-fleet.enemy-intent.v1:${runtimeRecoveryUser}`
+// File contents stay out of browser storage. A live recovered run already owns its input.
+const restoredImportRunId = restoredIntentLocked && restoredEnemyIntent?.source === 'IMPORTED_REPLAY'
+  ? restoredRuntime?.state.runId : undefined
+const intentPreferenceKey = `virtual-fleet.enemy-intent.v2:${runtimeRecoveryUser}`
 function loadIntentPreference(): EnemyIntentConfig | null {
   if (!runtimeRecoveryUser) return null
   try {
@@ -245,32 +259,52 @@ function loadIntentPreference(): EnemyIntentConfig | null {
     const stored = JSON.parse(raw) as Partial<EnemyIntentConfig> | null
     if (!stored || typeof stored.enabled !== 'boolean'
       || (stored.mode !== 'automatic' && stored.mode !== 'manual')
-      || typeof stored.scenario !== 'string'
-      || (stored.scenario !== 'random' && !Object.keys(intentNames).includes(stored.scenario))) return null
-    return { enabled: stored.enabled, mode: stored.mode, scenario: stored.scenario }
+      || !isIntentScenario(stored.scenario)
+      || (stored.trajectorySource !== 'preset' && stored.trajectorySource !== 'sensor')) return null
+    return { enabled: stored.enabled, mode: stored.mode, scenario: stored.scenario, trajectorySource: stored.trajectorySource }
   } catch {
     return null
   }
 }
-const restoredIntentLocked = restoredRuntime?.state.mission === 'RUNNING' || restoredRuntime?.state.mission === 'PAUSED'
-const enemyIntentConfig = ref<EnemyIntentConfig>((restoredIntentLocked ? null : loadIntentPreference()) ?? {
+const enemyIntentConfig = ref<EnemyIntentConfig>(openTrajectory
+  ? { enabled: true, mode: 'automatic', scenario: 'PRESET_01', trajectorySource: 'preset' }
+  : (restoredIntentLocked ? null : loadIntentPreference()) ?? {
   enabled: restoredEnemyIntent?.enabled === true,
   mode: restoredEnemyIntent?.mode === 'automatic' ? 'automatic' : 'manual',
-  scenario: String(restoredEnemyIntent?.scenario ?? 'random'),
+  scenario: isIntentScenario(restoredEnemyIntent?.scenario) ? restoredEnemyIntent.scenario : 'random',
+  trajectorySource: restoredEnemyIntent?.trajectorySource === 'sensor' ? 'sensor' : 'preset',
 })
+const intentPanel = ref<HTMLElement>()
+const intentLabels = shallowRef<Labels>()
+const labelsFailed = ref(false)
+const intentUi = (key: string) => intentDisplay(intentLabels.value, 'ui_zh', key)
 const importingEnemyTrajectory = ref(false)
 const sceneImportedTrajectory = shallowRef<EnemyIntentConfig['importedTrajectory']>()
 const selectedEnemyTrajectory = computed(() => isEscortAlgorithm.value && enemyIntentConfig.value.enabled
+  && enemyIntentConfig.value.trajectorySource !== 'sensor'
   ? enemyIntentConfig.value.importedTrajectory : undefined)
+
+function matchesIntentConfig(frame: AlgorithmRuntimeFrame) {
+  const config = enemyIntentConfig.value
+  const intent = frame.metrics.enemyIntent as Record<string, unknown> | undefined
+  if (!config.enabled) return !intent?.enabled
+  const imported = selectedEnemyTrajectory.value || (frame.runId === restoredImportRunId && sceneLocked.value)
+  const source = config.trajectorySource === 'sensor' ? 'SIMULATED_SENSOR' :
+    imported ? 'IMPORTED_REPLAY' : 'DATASET_REPLAY'
+  return intent?.enabled === true && intent.model === 'double_99' && intent.source === source
+    && intent.mode === config.mode && intent.scenario === config.scenario
+    && intent.trajectorySource === config.trajectorySource
+}
+
 const enemyTrajectoryNeedsReload = computed(() => {
   if (!isEscortAlgorithm.value) return false
   if (selectedEnemyTrajectory.value !== sceneImportedTrajectory.value) return true
-  const intent = currentAlgorithmFrame.value?.metrics.enemyIntent as Record<string, unknown> | undefined
-  return !!sceneImportedTrajectory.value && intent?.mode !== enemyIntentConfig.value.mode
+  const frame = currentAlgorithmFrame.value
+  return !!frame && frame.runId === state.runId && !matchesIntentConfig(frame)
 })
 const enemyTrajectoryStartBlock = computed(() => {
   if (importingEnemyTrajectory.value) return '正在读取轨迹文件，请稍候。'
-  if (enemyTrajectoryNeedsReload.value) return '轨迹或处置方式已更改，请点击「生成场景」后再启动编队护航。'
+  if (enemyTrajectoryNeedsReload.value) return intentUi('trajectory_mismatch')
   return ''
 })
 if (forwardScoutEnabled.value) {
@@ -281,20 +315,20 @@ const replayHistoryKey = `${intentPreferenceKey}:replay-history`
 const replaySessionHistory = ref<string[]>((() => {
   try {
     const saved: unknown = JSON.parse(localStorage.getItem(replayHistoryKey) ?? '[]')
-    return Array.isArray(saved) && saved.every(id => typeof id === 'string') ? [...new Set(saved)].slice(-5) : []
+    return Array.isArray(saved) && saved.every(id => typeof id === 'string') ? [...new Set(saved)].slice(-11) : []
   } catch { return [] }
 })())
 watch(() => currentAlgorithmFrame.value?.metrics.enemyIntent, value => {
   const sample = value as Record<string, unknown> | undefined
-  if (sample?.source === 'IMPORTED_REPLAY' || sample?.scenario !== 'random' || typeof sample.sessionId !== 'string') return
+  if (sample?.source !== 'DATASET_REPLAY' || sample.scenario !== 'random' || typeof sample.sessionId !== 'string') return
   const used = replaySessionHistory.value
   if (used[used.length - 1] === sample.sessionId) return
-  replaySessionHistory.value = used.includes(sample.sessionId) ? [sample.sessionId] : [...used, sample.sessionId].slice(-5)
+  replaySessionHistory.value = used.includes(sample.sessionId) ? [sample.sessionId] : [...used, sample.sessionId].slice(-11)
   try { localStorage.setItem(replayHistoryKey, JSON.stringify(replaySessionHistory.value)) } catch { /* best-effort */ }
 }, { immediate: true, flush: 'sync' })
-watch(enemyIntentConfig, ({ enabled, mode, scenario }) => {
+watch(enemyIntentConfig, ({ enabled, mode, scenario, trajectorySource }) => {
   if (!runtimeRecoveryUser || authStore.user?.username !== runtimeRecoveryUser) return
-  try { localStorage.setItem(intentPreferenceKey, JSON.stringify({ enabled, mode, scenario })) } catch { /* best-effort */ }
+  try { localStorage.setItem(intentPreferenceKey, JSON.stringify({ enabled, mode, scenario, trajectorySource })) } catch { /* best-effort */ }
 }, { flush: 'sync' })
 watch(() => enemyIntentConfig.value.enabled, enabled => {
   if (!enabled) return
@@ -622,10 +656,62 @@ const state = reactive(restoredRuntime?.state ?? {
 })
 watch(() => state.mission, mission => { simulationRuntime.missionState.value = mission }, { immediate: true, flush: 'sync' })
 
+watch([() => props.active, isEscortAlgorithm, () => enemyIntentConfig.value.enabled], async ([active, escort, enabled], _, cleanup) => {
+  if (!active || !escort || (!enabled && intentLabels.value)) return
+  const controller = new AbortController()
+  cleanup(() => controller.abort())
+  labelsFailed.value = false
+  try {
+    const labels = await getLabels(controller.signal)
+    if (!controller.signal.aborted) intentLabels.value = labels
+  } catch {
+    if (!controller.signal.aborted) labelsFailed.value = true
+  }
+}, { immediate: true })
+
+const intentState = computed(() => currentAlgorithmFrame.value?.runId === state.runId
+  ? currentAlgorithmFrame.value.metrics.enemyIntent as Record<string, unknown> | undefined : undefined)
+const intentResponsePending = ref<number | null>(null)
+const intentResponseError = ref('')
+const canConfirmResponse = computed(() => {
+  const intent = intentState.value
+  return props.active && unityReady.value && scenarioReadyRunId.value === state.runId
+    && !recoveringScene.value && !enemyTrajectoryNeedsReload.value && state.mission === 'RUNNING'
+    && intent?.model === 'double_99' && intent.status === 'RECOGNIZED' && intent.mode === 'manual'
+    && !intent.responseActive && !intent.operatorOverride
+})
+watch(() => state.runId, () => {
+  intentResponsePending.value = null
+  intentResponseError.value = ''
+})
+watch(() => intentState.value?.responseActive, active => {
+  if (active) intentResponsePending.value = null
+})
+async function applyIntentResponse() {
+  if (!canConfirmResponse.value || intentResponsePending.value !== null) return
+  const runId = state.runId
+  intentResponsePending.value = runId
+  intentResponseError.value = ''
+  try {
+    // The runner chooses the recommended formation. Only its frames advance the UI.
+    await confirmIntentResponse(runId)
+  } catch {
+    if (state.runId !== runId) return
+    intentResponsePending.value = null
+    intentResponseError.value = intentUi('response_failed')
+  }
+}
+
 const importedObservation = computed(() => {
   const frame = currentAlgorithmFrame.value
   const info = frame?.metrics.enemyIntent as Record<string, unknown> | undefined
-  if (frame?.runId !== state.runId || info?.enabled !== true || info.source !== 'IMPORTED_REPLAY') return ''
+  if (frame?.runId !== state.runId || info?.enabled !== true ||
+    (info.source !== 'IMPORTED_REPLAY' && info.model !== 'double_99')) return ''
+  if (info.status === 'CLASSIFYING') return intentUi('classifying')
+  if (info.status === 'RECOGNIZED' && info.class_id) {
+    const stage = info.responseActive ? intentStageName(info, intentLabels.value) : ''
+    return [intentClassName(info, intentLabels.value), stage].filter(Boolean).join(' · ')
+  }
   if (info.status === 'WAITING') return '等待编队就位'
   const count = info.observedFrames
   if (info.status !== 'OBSERVING' || info.windowLength !== 32 || typeof count !== 'number'
@@ -634,7 +720,7 @@ const importedObservation = computed(() => {
 })
 const importedStatus = computed(() => {
   const frame = currentAlgorithmFrame.value
-  return frame?.runId === state.runId ? importedReplayStatus(frame.metrics.enemyIntent) : null
+  return frame?.runId === state.runId ? importedReplayStatus(frame.metrics.enemyIntent, intentLabels.value) : null
 })
 watch([() => importedStatus.value ? currentAlgorithmFrame.value?.runId : undefined,
   () => importedStatus.value?.ended === true], ([runId, ended], [previousRunId]) => {
@@ -1360,6 +1446,7 @@ async function generateScenario() {
       if (generationTrajectory && !usesImportedEnemyTrajectory(firstFrame, generationTrajectory)) {
         throw new Error(`算法未加载所选外部轨迹「${generationTrajectory.fileName}」。`)
       }
+      if (!matchesIntentConfig(firstFrame)) throw new Error(intentUi('trajectory_mismatch'))
       const adapted = adaptScenarioFrame(firstFrame, new Map())
       plannedScenarioPoses.value = [
         ...adapted.payload.vehicles.map(pose => ({ ...pose, deviceType: pose.deviceType ?? 'UAV' })),
@@ -1421,7 +1508,12 @@ function buildAlgorithmPrepareConfig(initialPoses: ScenarioInitialPose[]) {
     adaptiveMultiTarget: isEscortAlgorithm.value,
     algorithmCommandProfile: isEscortAlgorithm.value ? 'escort-20261027' : undefined,
     enemyIntent: isEscortAlgorithm.value && enemyIntentConfig.value.enabled
-      ? { ...enemyIntentConfig.value, excludedSessionIds: [...replaySessionHistory.value] } : undefined,
+      ? {
+        enabled: true, model: 'double_99', mode: enemyIntentConfig.value.mode,
+        scenario: enemyIntentConfig.value.scenario, trajectorySource: enemyIntentConfig.value.trajectorySource,
+        importedTrajectory: selectedEnemyTrajectory.value,
+        excludedSessionIds: [...replaySessionHistory.value],
+      } : undefined,
     ...(forwardScoutActive.value ? { forwardScout: true } : {}),
     singleDeviceControlEnabled: isSingleDeviceAlgorithm.value,
     startFromShore: true,
@@ -1937,9 +2029,34 @@ const cameraTargetDevice = computed(() => cameraDeviceCodes.value.includes(selec
 const cameraControlsReady = computed(() => unityReady.value && !scenarioLoading.value
   && !recoveringScene.value && scenarioReadyRunId.value === state.runId)
 const escortRanges = ref(true)
+const ringMaster = ref(true)
+const ringVisible = reactive({ outer: true, inner: true })
+// Display metres. The two synthetic convergence examples span radii of 31–32 m.
+const ringRadius = reactive({ outer: 168, inner: 32 })
+// Keep a partially typed radius across incoming pose frames until the edit is committed.
+const ringDraft = reactive<Record<'inner' | 'outer', number | string>>({ ...ringRadius })
+const ringKeys = ['outer', 'inner'] as const
+const ringNames = computed(() => ({
+  toggle: intentLabels.value?.ui_zh?.range_rings_toggle?.trim() || '范围参考圈',
+  outer: intentLabels.value?.ui_zh?.outer_ring_label?.trim() || '外层范围',
+  inner: intentLabels.value?.ui_zh?.inner_ring_label?.trim() || '内层范围',
+}))
+function changeRingRadius(key: typeof ringKeys[number], event: Event) {
+  const input = event.target as HTMLInputElement
+  if (input.validity.valid && Number.isFinite(input.valueAsNumber)) ringRadius[key] = input.valueAsNumber
+  ringDraft[key] = ringRadius[key]
+  input.value = String(ringRadius[key])
+}
+const referenceScene = computed(() => intentState.value?.model === 'double_99')
+watch([cameraControlsReady, referenceScene, unityPanel, () => state.runId, ringMaster,
+  () => ringVisible.outer, () => ringVisible.inner, () => ringRadius.outer, () => ringRadius.inner],
+([ready, active, panel, runId, enabled, outer, inner, outerM, innerM]) => {
+  if (ready && active) panel?.postToUnity?.('referenceRings', { runId, enabled, outer, inner, outerM, innerM })
+}, { immediate: true })
+const showEscortRanges = computed(() => escortRanges.value && intentState.value?.model !== 'double_99')
 const supportsEscortRanges = computed(() => isEscortAlgorithm.value &&
   unityBridge.channels.VIRTUAL_FLEET.capabilities?.includes('escort-ranges'))
-watch([cameraControlsReady, escortRanges, supportsEscortRanges, unityPanel], ([ready, visible, escort, panel]) => {
+watch([cameraControlsReady, showEscortRanges, supportsEscortRanges, unityPanel], ([ready, visible, escort, panel]) => {
   if (ready && escort) panel?.setEscortRanges?.(visible)
 }, { immediate: true })
 const cameraStatus = computed(() => {
@@ -1950,7 +2067,7 @@ const cameraStatus = computed(() => {
     ? `指令定位 ${cameraFollowDevice.value} · 5 秒后恢复视角`
     : '指令节点 · 5 秒后恢复视角'
   if (cameraMode.value === 'device-follow') return `持续跟随 ${cameraFollowDevice.value}`
-  if (supportsEscortRanges.value && escortRanges.value) return '内圈 · 打击范围 56 m　外圈 · 攻击范围 168 m'
+  if (supportsEscortRanges.value && showEscortRanges.value) return '内圈 · 打击范围 56 m　外圈 · 攻击范围 168 m'
   return cameraDeviceCodes.value.length ? '全局视角' : '全局视角 · 暂无可跟随设备'
 })
 
@@ -2128,6 +2245,9 @@ watch(
 window.addEventListener('pagehide', persistRuntimeRecovery)
 
 onMounted(() => {
+  if (openTrajectory) {
+    void nextTick(() => intentPanel.value?.scrollIntoView?.({ block: 'start' }))
+  }
   window.addEventListener('keydown', handleEscortKey)
   window.addEventListener('keydown', handleExpandedEscape)
   window.addEventListener('message', handleEscortFrameKey)
@@ -2280,9 +2400,12 @@ watch((): WorkspaceHeaderState => ({
                         </label>
                       </div>
                     </details>
-                    <section v-if="isEscortAlgorithm" class="vf-extended-modes" aria-label="扩展任务模式">
+                    <section v-if="isEscortAlgorithm" ref="intentPanel" class="vf-extended-modes" aria-label="扩展任务模式">
                       <div class="vf-modes-heading"><h4>扩展任务模式（互斥可选）</h4><small>生成场景前配置</small></div>
                       <EnemyIntentPanel v-model="enemyIntentConfig" :metrics="missionMetrics"
+                        :labels="intentLabels" :labels-failed="labelsFailed" :needs-reload="enemyTrajectoryNeedsReload && !sceneLocked"
+                        :can-respond="canConfirmResponse" :responding="intentResponsePending === state.runId"
+                        :response-error="intentResponseError" @respond="applyIntentResponse"
                         :locked="sceneLocked || scenarioLoading || missionStarting"
                         :trajectory-applied="!!selectedEnemyTrajectory && !enemyTrajectoryNeedsReload && scenarioReadyRunId === state.runId"
                         @importing="importingEnemyTrajectory = $event" />
@@ -2294,6 +2417,7 @@ watch((): WorkspaceHeaderState => ({
                         :disabled="!webglExpanded"
                       >
                         <EnemyIntentTelemetry
+                          :labels="intentLabels"
                           :docked="!webglExpanded"
                           top-down
                           :frame="currentAlgorithmFrame"
@@ -2430,7 +2554,10 @@ watch((): WorkspaceHeaderState => ({
               <button class="vf-button danger" type="button" title="停止任务" :disabled="state.mission === 'STOPPED'" @click="stopMission"><CircleStop :size="15" /><span>停止</span></button>
             </div>
             <div class="vf-camera-actions">
-              <button v-if="supportsEscortRanges" type="button" aria-label="护航范围" :title="escortRanges ? '隐藏打击和攻击范围' : '显示打击和攻击范围'" :class="{ active: escortRanges }" :aria-pressed="escortRanges" :disabled="!cameraControlsReady" @click="escortRanges = !escortRanges"><CircleDashed :size="15" /><span>护航范围</span></button>
+              <button v-if="referenceScene" type="button" class="vf-ring-toggle" :aria-label="ringNames.toggle"
+                :title="ringNames.toggle" :class="{ active: ringMaster }" :aria-pressed="ringMaster"
+                @click="ringMaster = !ringMaster"><CircleDashed :size="15" /><span>{{ ringNames.toggle }}</span></button>
+              <button v-if="supportsEscortRanges && intentState?.model !== 'double_99'" type="button" aria-label="护航范围" :title="escortRanges ? '隐藏打击和攻击范围' : '显示打击和攻击范围'" :class="{ active: escortRanges }" :aria-pressed="escortRanges" :disabled="!cameraControlsReady" @click="escortRanges = !escortRanges"><CircleDashed :size="15" /><span>护航范围</span></button>
               <select aria-label="跟随目标" :value="cameraTargetDevice" :disabled="!cameraControlsReady || !cameraDeviceCodes.length" @change="chooseCameraDevice">
                 <option v-if="!cameraDeviceCodes.length" value="">暂无设备</option>
                 <option v-for="deviceCode in cameraDeviceCodes" :key="deviceCode" :value="deviceCode">{{ deviceCode }}</option>
@@ -2457,7 +2584,7 @@ watch((): WorkspaceHeaderState => ({
             <div class="vf-unity-stage" data-simulation-viewport></div>
             <CommandGroupSummary :metrics="missionMetrics" />
             <div class="vf-live-strip">
-            <span v-if="importedStatus" class="vf-imported-replay" :data-appearance="importedStatus.ended ? 'complete' : importedStatus.appearance">
+            <span v-if="importedStatus && intentState?.model !== 'double_99'" class="vf-imported-replay" :data-appearance="importedStatus.ended ? 'complete' : importedStatus.appearance">
               <span role="status" class="vf-imported-replay-status">
                 <i aria-hidden="true"></i>
                 <strong>{{ importedStatus.ended ? '轨迹回放已结束' : '已识别 · ' + importedStatus.intentName }}</strong>
@@ -2472,11 +2599,22 @@ watch((): WorkspaceHeaderState => ({
             <span v-else><i></i>阶段 <strong>{{ importedObservation || missionPhaseLabel }}</strong></span>
             <span>可见目标 <strong>{{ visibleTargetCount }}</strong></span>
             <span v-if="isCaptureAlgorithm">行动距离 <strong>{{ Number(missionMetrics.targetTravelDistanceM ?? 0).toFixed(0) }} m</strong></span>
+            <span v-else-if="intentState?.model === 'double_99'">{{ intentUi('stages') }} <strong>{{ intentState.stageIndex ?? 0 }}/3</strong></span>
             <span v-else>已捕获 <strong>{{ Number(missionMetrics.capturedThreatCount ?? 0) }}/{{ scenarioPlan.threatCount }}</strong></span>
             <span v-if="!isCaptureAlgorithm && postMissionFormationRequiredCount > 0">
               机动余量归队 <strong>{{ postMissionFormationReadyCount }}/{{ postMissionFormationRequiredCount }}</strong>
             </span>
             <span v-if="singleDeviceRuntimeNotice" class="vf-return-notice">{{ singleDeviceRuntimeNotice }}</span>
+            <div v-if="referenceScene" class="vf-ring-legend" role="group" :aria-label="ringNames.toggle">
+              <div v-for="key in ringKeys" :key="key" :class="key" :data-visible="ringMaster && ringVisible[key]">
+                <button type="button" :aria-pressed="ringVisible[key]" :disabled="!ringMaster"
+                  @click="ringVisible[key] = !ringVisible[key]">{{ ringNames[key] }}</button>
+                <input type="number" v-model="ringDraft[key]" :aria-label="ringNames[key] + ' (m)'"
+                  :min="key === 'outer' ? ringRadius.inner + 1 : 1" :max="key === 'outer' ? 1000 : ringRadius.outer - 1"
+                  step="1" :disabled="!ringMaster" @change="changeRingRadius(key, $event)"
+                  @keydown.enter="($event.target as HTMLInputElement).blur()"> m
+              </div>
+            </div>
             <div class="vf-target-legend" aria-label="敌我目标标识">
               <span v-if="isEscortAlgorithm" class="friendly"><i></i>我方护航船</span>
               <span class="hostile"><i></i>{{ isCaptureAlgorithm ? '围捕目标' : '敌方威胁船' }}</span>
@@ -2789,6 +2927,18 @@ watch((): WorkspaceHeaderState => ({
 .vf-live-strip { display: flex; min-height: 34px; padding: 0 13px; align-items: center; flex-wrap: wrap; gap: 8px 18px; color: #7ea7a5; background: #06191f; border-top: 1px solid rgba(108,228,213,.16); border-bottom: 1px solid rgba(108,228,213,.1); font-size: 10px; }
 .vf-live-strip span { display: inline-flex; align-items: center; gap: 5px; }
 .vf-live-strip strong { color: #eafffb; font-size: 11px; }
+.vf-ring-legend { display: flex; align-items: center; gap: 16px; margin-left: auto; white-space: nowrap; }
+.vf-ring-legend > div { display: flex; align-items: center; gap: 4px; --ring: #45dcff; }
+.vf-ring-legend .inner { --ring: #ff825a; }
+.vf-ring-legend button { display: inline-flex; align-items: center; gap: 6px; border: 0; background: transparent;
+  padding: 4px 1px; font: inherit; font-size: 11px; color: #ddf1f2; cursor: pointer; }
+.vf-ring-legend button::before { content: ''; width: 24px; border-top: 2px dashed var(--ring); }
+.vf-ring-legend [data-visible="false"] button { opacity: .52; text-decoration: line-through; }
+.vf-ring-legend input { width: 48px; height: 21px; padding: 0 2px; border: 1px solid #31515a; border-radius: 4px;
+  background: #0d2931; color: var(--ring); font: 11px monospace; text-align: center; }
+.vf-ring-legend button:disabled { cursor: default; }
+.vf-ring-legend input:disabled { opacity: .5; }
+.vf-ring-legend button:focus-visible, .vf-ring-legend input:focus-visible { outline: 1px solid var(--ring); }
 .vf-live-strip .vf-imported-replay { --replay-accent: #80efda; gap: 10px; color: #b6d6d4; white-space: nowrap; }
 .vf-imported-replay[data-appearance="guard"] { --replay-accent: #ffcf72; }
 .vf-imported-replay[data-appearance="capture"] { --replay-accent: #ffb1ba; }
@@ -3165,5 +3315,10 @@ watch((): WorkspaceHeaderState => ({
   height: var(--workspace-footer-height, auto) !important;
   flex-basis: var(--workspace-footer-height, auto) !important;
   overflow: hidden;
+}
+.vf-camera-actions button.vf-ring-toggle.active { color: #7cecdf; background: #133d40; border-color: #378d86; }
+@media (min-width: 1320px) {
+  .vf-view-toolbar .vf-camera-actions button.vf-ring-toggle { width: auto; padding-inline: 9px; }
+  .vf-view-toolbar .vf-camera-actions button.vf-ring-toggle span { display: inline; font-size: 11px; }
 }
 </style>
