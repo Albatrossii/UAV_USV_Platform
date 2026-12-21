@@ -26,29 +26,29 @@
 
 ## 运行与接入
 
-本机已装好识别模型、隔离 Python 环境和原版插值依赖。当前进程用以下可选入口启动。该入口仅为本次进程设置传感器环境变量，再调用原来的启动脚本，未修改原来的启动或停止流程。运行中无需再次启动。
+Windows x64 下从项目根目录启动。当前分支通过普通 Git 跟踪 [绿船权重和 SAN60 运行文件](../extras/sensor-assets)，包含 1 份权重、5 个 DLL 和 1 个插值程序。无需另外下载师兄平台的 ZIP，也无需安装 Git LFS。
 
 ```powershell
 .\extras\start-local-sensors.ps1
 ```
 
-查看状态或停止时继续使用 `.\scripts\demo.ps1 -Action Status` 或 `.\scripts\demo.ps1 -Action Stop`。直接使用原启动命令时，如果未提供传感器环境变量，识别默认关闭，插值使用 IDW。识别按需通过本机私有管道调用 Python，未额外开放网络监听端口。
+- 使用本机的 64 位 Python 3.10 至 3.12、Node.js 20.19 或更高的兼容版本、JDK 17 及以上和 MySQL。第一次启动需要联网安装 Python、前端和 Maven 依赖，CPU 推理无需 CUDA。使用多版本 Python 时，可用 `-Python` 指定解释器路径。
+- 脚本按 SHA-256 校验 7 个文件，在 `.local-tools` 生成运行副本，并将工作程序写死的 J 盘 DLL 路径适配为同目录加载。原始文件保持不变。安装环境位于 `.local-tools/green-boat/venv` 和 `vehicle-gateway/.venv`，不提交到 Git。发现已有同名文件校验不一致时会停止，不会覆盖本机的其他版本。
+- 已有 `config/aliyun-demo.local.psd1` 时继续沿用原来的演示启动流程、账号和端口，例如本文上方的 5177。没有该文件时，脚本走普通开发启动流程，不需要阿里云密钥。保留已有的 `application-local.yml` 或 Spring 外置配置。
+- 全新电脑请先在自己的 MySQL 中建好平台数据库，例如 `uav_usv`。没有本机配置文件时脚本加载 [平台配置模板](../backend/src/main/resources/application-local.example.yml)，在本机终端环境提供 `BOOTSTRAP_ADMIN_PASSWORD`，并依本机数据库设置 `MYSQL_URL`、`MYSQL_USERNAME`、`MYSQL_PASSWORD`。普通开发模式默认访问 [本机登录页](http://127.0.0.1:5174/login)，后端端口 8081。管理员初始密码只用于新建账号。
+- 如只想校验资源、安装 Python 和前端依赖，可先执行 `.\extras\start-local-sensors.ps1 -PrepareOnly`。此步骤不需要数据库或设备密钥，不会启动平台或向设备发指令。使用 `.\scripts\demo.ps1 -Action Stop` 可停止本目录管理的前后端。
+
+### 现场设备
+
+启动脚本只启用本机绿船推理和 SAN60 插值，保持实机控制开关不变。识别按需通过私有管道调用 Python，未额外开放网络监听端口。直接使用旧的开发或演示启动命令且未配置传感器变量时，识别默认关闭，插值使用 IDW。
 
 - 地面站沿用原有网关。设备配置见 [网关示例](../vehicle-gateway/config.example.json)，现场端点使用本机配置。飞控读写同时受管理员权限、平台及网关开关、对应设备能力和新鲜心跳限制。船端需单独提供 `USV_PILOT_URL` 和 `USV_PILOT_KEY_FILE`，未提供密钥或地址时不会发往设备。
 - 绿船识别需要独立云台相机画面，仍使用本机配置的 `APP_GIMBAL_CAMERA_STREAM_WS_URL`。账号、密码和设备密钥未从师兄环境迁移。
 - 实时采集使用平台已有的 `/api/integration/san60/spectrum` 入口和集成令牌。无人机频谱与 RTK 桥接程序见 [uav_san60_ground.py](../vehicle-gateway/uav_san60_ground.py)，可用 `SAN60_LIVE_STREAM` 指定 `vehicle_id/stream_id`。频谱仪、接收机、相机及船端服务仍需现场接入。回放引擎使用本机 8775 端口。验证时该服务未运行，本机默认路径下也没有旧版离线包。新实时链路与热力图可独立运行。
 
-### 在另一台 Windows 电脑恢复模型和原版插值
+### 资源来源与恢复
 
-模型和本机动态库保存在不纳入 Git 的 `.local-tools` 中。新电脑需要师兄发布的 [Windows x64 资源包](https://github.com/ds7r7vv9fn-debug/USV-UAV-CQUPT/releases/tag/v2026.12.19)，无需部署整套师兄平台。以下示例使用 Python 3.10，从项目根目录执行，替换第一行的 ZIP 路径。
-
-```powershell
-python .\extras\install-sensor-assets.py "D:\Downloads\USV-UAV-CQUPT-20261219-Windows-x64.zip"
-python -m venv .local-tools\green-boat\venv
-.\.local-tools\green-boat\venv\Scripts\python.exe -m pip install --extra-index-url https://download.pytorch.org/whl/cpu -r .\extras\green-boat\web_adapter\requirements.txt
-```
-
-安装工具只提取固定清单中的 7 个文件，核对 SHA-256，保留原版程序，并为写死 J 盘路径的工作程序生成同目录加载 DLL 的本地副本。原始 ZIP 和师兄项目目录不变。
+文件来自 [师兄版本的 Windows x64 发布包](https://github.com/ds7r7vv9fn-debug/USV-UAV-CQUPT/releases/tag/v2026.12.19)。[资源安装工具](../extras/install-sensor-assets.py) 固定了允许的文件和 SHA-256 校验值。不带参数时从仓库准备本机运行副本。也可传入原版 ZIP 路径恢复相同版本。请勿将个人密钥、设备配置、Python 环境、模型运行缓存或浏览器瓦片缓存提交到 Git。
 
 ## 验证边界
 

@@ -1,2 +1,5 @@
 # Keep supplied intent model/data/source bytes identical to manifest.json on every checkout.
 algorithm-service/app/vendor/intent_20261117/* -text -whitespace
+
+# Model and native runtime must be byte-identical on every checkout.
+extras/sensor-assets/** binary

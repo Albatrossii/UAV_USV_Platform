@@ -16,6 +16,7 @@
 - [旧版 GBCSSFLA 与双敌艇轨迹意图识别接入](docs/enemy-intent-integration.md)（历史五类配置）
 - [单 UAV 前方探索与单 USV 追击](docs/forward-scout-integration.md)（算法仿真内启用）
 - [意图识别资料核对与数据说明](docs/intent-dataset-reference.md)（11 月 30 日交付包、五类回放与上海大学数据说明）
+- [地面站、绿船识别与 SAN60 一起启动](docs/地面站-光电视觉-SAN60-迁移对比.md#运行与接入)（Windows x64 随分支提供权重和插值程序，运行 `.\extras\start-local-sensors.ps1`）
 - [HyperQGC 地面站接入与硬件联调](docs/ground-station-integration.md)（页面入口 `/ground-station`）
 - [前后端模块规划](docs/frontend-backend-roadmap.md)
 - [任务管理模块设计](docs/mission-management-design.md)
