@@ -1,0 +1,5 @@
+torch==2.4.1+cpu
+torchvision==0.19.1+cpu
+ultralytics==8.4.176
+numpy==1.26.4
+opencv-python==4.11.0.86

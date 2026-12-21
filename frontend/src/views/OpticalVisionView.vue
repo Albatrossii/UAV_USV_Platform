@@ -1,4 +1,6 @@
 <script setup lang="ts">
+import { useOpticalVisionStore } from '@/stores/opticalVision'
+import ContextHelp from '@/components/common/ContextHelp.vue'
 import { Camera, Crosshair, Maximize2, Radio, ScanLine, Zap } from '@lucide/vue'
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, shallowRef, watch } from 'vue'
 
@@ -6,9 +8,12 @@ import ConsoleLayout from '@/components/layout/ConsoleLayout.vue'
 import SpectrumWaterfall3D from '@/components/vision/SpectrumWaterfall3D.vue'
 import San60SpatialCanvas from '@/components/sensor/San60SpatialCanvas.vue'
 import { fetchSan60SpatialOverview } from '@/api/sensor'
+import GreenBoatRecognitionPanel from '@/components/vision/GreenBoatRecognitionPanel.vue'
+import { visibleBoatOverlay, type GreenBoatOverlay } from '@/components/vision/greenBoatOverlay'
 import { useRadarSensorStore } from '@/stores/radarSensor'
 import { useUnityBridgeStore } from '@/stores/unityBridge'
 import { useVisualSensorStore } from '@/stores/visualSensor'
+import { localEdition } from '@/portable/edition'
 import { useGimbalMoveStopGuard } from '@/composables/useGimbalMoveStopGuard'
 import { createSerialRequestQueue } from '@/composables/createSerialRequestQueue'
 import { fetchGimbalCameraFrame, fetchGimbalCameraStatus, sendGimbalCameraCommand } from '@/api/gimbalCamera'
@@ -26,7 +31,17 @@ interface SpectrumHistoryFrame {
   powersDbm: number[]
 }
 
-const store = useVisualSensorStore()
+const store = useOpticalVisionStore()
+// Mirror Unity camera notifications only while this view is mounted. Images,
+// URL ownership, stream expiry and offline status stay local to this view.
+const source = useVisualSensorStore()
+source.$onAction(action => {
+  if (action.name === 'ingestUnityFrame' && action.args[0] === 'SYSTEM_OVERVIEW') {
+    store.ingestUnityFrame(...action.args)
+  } else if (action.name === 'markUnityBridgeReady' && action.args[0] === 'SYSTEM_OVERVIEW') {
+    store.markUnityBridgeReady(...action.args)
+  } else if (action.name === 'clearSession') store.clearSession()
+})
 const radarStore = useRadarSensorStore()
 const bridge = useUnityBridgeStore()
 const activeSourceId = ref('uav_01')
@@ -34,6 +49,11 @@ const focusedCameraId = ref('uav_01')
 const activeVisionMode = ref<'relay' | 'gimbal'>('relay')
 const gimbalStatus = ref<GimbalCameraStatus | null>(null)
 const gimbalFrameUrl = ref('')
+const recognitionResult = shallowRef<GreenBoatOverlay | null>(null)
+const overlayClock = ref(Date.now())
+const showRecognition = ref(true)
+const detectionOverlay = computed(() => showRecognition.value
+  ? visibleBoatOverlay(recognitionResult.value, overlayClock.value) : null)
 const gimbalFrameFps = ref(0)
 const gimbalSpeed = ref(3)
 const yawInput = ref('0.00')
@@ -41,11 +61,12 @@ const pitchInput = ref('0.00')
 const imageMode = ref('EO1')
 const gimbalBusy = ref(false)
 const gimbalRecording = ref(false)
-const gimbalMessage = ref('等待云台协议网关')
+const gimbalMessage = ref(localEdition ? '连接平台后可查看云台状态与操作权限' : '等待云台协议网关')
 const spectrumHistory = shallowRef<SpectrumHistoryFrame[]>([])
 const activeSpatialMode = ref<'waterfall' | 'spatial'>('waterfall')
 const spatialSnapshot = ref<San60SpatialOverview | null>(null)
 let statusTimer: number | undefined
+let freshnessTimer: number | undefined
 let spectrumTimer: number | undefined
 let gimbalTimer: number | undefined
 let gimbalFrameTimer: number | undefined
@@ -71,18 +92,33 @@ const gimbalMoveStopGuard = useGimbalMoveStopGuard(() => {
 const gimbalMoveActive = gimbalMoveStopGuard.active
 let lastSpectrumStream = ''
 
-const overview = computed(() => store.displayOverview)
+// A stopped stream no longer mutates the store. Age the image even if no requests complete.
+const overview = computed(() => store.displayOverviewFor('SYSTEM_OVERVIEW', Math.max(overlayClock.value, Date.now())))
 const sensors = computed(() => overview.value.sensors)
 const frames = computed(() => store.channels.SYSTEM_OVERVIEW.frameUrls)
-const stats = computed(() => store.streamStats)
-const radar = computed(() => radarStore.overview)
+const radar = computed(() => localEdition ? null : radarStore.overview)
+const detectorFresh = computed(() => {
+  const age = overlayClock.value - (radar.value?.updatedAt ?? 0)
+  return !!radar.value?.connected && age >= -1000 && age <= 30_000
+})
+const detectorLabel = computed(() => localEdition ? '未连接平台' : detectorFresh.value ? '探测数据已接收'
+  : radar.value?.connected ? '探测数据已过期' : '暂无探测数据')
 const spatialAvailable = computed(() => Boolean(spatialSnapshot.value?.spatial?.track.length || spatialSnapshot.value?.spatial?.cells.length))
 const detectorSelected = computed(() => activeSourceId.value === DETECTOR_ID)
 const activeCamera = computed(() => sensors.value.find(item => item.cameraId === activeSourceId.value) ?? null)
 const totalSources = computed(() => sensors.value.length + 1)
-const onlineSources = computed(() => overview.value.onlineCount + (radar.value?.connected ? 1 : 0))
-const linkOnline = computed(() => store.unityBridgeReady || overview.value.gatewayConnected || Boolean(radar.value?.connected))
-const linkLabel = computed(() => linkOnline.value ? '融合链路在线' : '等待视觉链路')
+const simulatedCount = computed(() => sensors.value.filter(sensor => sensor.simulated && sensor.status === 'ONLINE').length)
+const onlineSources = computed(() => overview.value.onlineCount + Number(detectorFresh.value))
+const linkOnline = computed(() => !localEdition && onlineSources.value > 0)
+const linkLabel = computed(() => localEdition ? '本地浏览 · 未连接平台'
+  : linkOnline.value ? '平台数据接收中' : store.error ? '平台数据不可用'
+  : simulatedCount.value ? '仿真画面' : '暂无平台数据')
+const activeLabel = computed(() => activeCamera.value?.stateLabel ?? '暂无画面')
+const selectedFresh = computed(() => activeCamera.value?.status === 'ONLINE')
+const sourceAge = computed(() => {
+  const delay = activeCamera.value?.latencyMs
+  return delay != null && delay >= 0 ? delay + ' ms' : '—'
+})
 const detectorTargets = computed(() => (radar.value?.items ?? []).filter(item => item.kind === 'DETECTION'))
 const detectorCount = computed(() => detectorTargets.value.length)
 const spectrumActive = computed(() => Boolean(
@@ -129,7 +165,8 @@ const spectrumHistoryRate = computed(() => {
 const detectorUpdatedAgo = computed(() => {
   const updatedAt = radar.value?.updatedAt ?? 0
   if (!updatedAt) return '--'
-  const delay = Math.max(0, Date.now() - updatedAt)
+  const delay = overlayClock.value - updatedAt
+  if (delay < 0 || !detectorFresh.value) return '—'
   return delay < 1000 ? `${delay} ms` : `${(delay / 1000).toFixed(1)} s`
 })
 const radarRange = computed(() => {
@@ -280,6 +317,7 @@ async function refreshGimbalStatus() {
     gimbalStatus.value = await fetchGimbalCameraStatus()
     if (!gimbalBusy.value) gimbalMessage.value = gimbalStatus.value.detail
   } catch (error) {
+    gimbalStatus.value = null
     gimbalMessage.value = error instanceof Error ? error.message : '云台状态读取失败'
   }
 }
@@ -292,8 +330,16 @@ function canGimbalCommand(command: string) {
 }
 
 async function refreshGimbalFrame() {
-  if (!viewActive || activeVisionMode.value !== 'gimbal' || gimbalFrameRefreshing) return
+  if (!viewActive || activeVisionMode.value !== 'gimbal') return
+  if (gimbalFrameUrl.value && (!gimbalLastFrameReceivedAt || Date.now() - gimbalLastFrameReceivedAt > 2500)) {
+    URL.revokeObjectURL(gimbalFrameUrl.value)
+    gimbalFrameUrl.value = ''
+    gimbalFrameFps.value = 0
+    gimbalFrameReceivedAt = []
+  }
+  if (gimbalFrameRefreshing) return
   gimbalFrameRefreshing = true
+  let pendingUrl = ''
   try {
     const frame = await fetchGimbalCameraFrame(gimbalFrameTimestamp)
     if (!frame) {
@@ -316,11 +362,20 @@ async function refreshGimbalFrame() {
       gimbalFrameFps.value = elapsedMs > 0 ? (gimbalFrameReceivedAt.length - 1) * 1000 / elapsedMs : 0
     }
     const nextUrl = URL.createObjectURL(frame.blob)
+    pendingUrl = nextUrl
+    // Decode before swapping so the previous image stays visible while loading.
+    const image = new Image()
+    image.src = nextUrl
+    await image.decode()
+    if (!viewActive) { URL.revokeObjectURL(nextUrl); pendingUrl = ''; return }
     const previousUrl = gimbalFrameUrl.value
     gimbalFrameUrl.value = nextUrl
     gimbalFrameTimestamp = frame.timestamp
+    pendingUrl = ''
+    await nextTick()
     if (previousUrl) URL.revokeObjectURL(previousUrl)
   } catch {
+    if (pendingUrl) URL.revokeObjectURL(pendingUrl)
     // Keep the last valid image while the Gateway reconnects.
     if (gimbalLastFrameReceivedAt && Date.now() - gimbalLastFrameReceivedAt > 1200) {
       gimbalFrameFps.value = 0
@@ -328,12 +383,13 @@ async function refreshGimbalFrame() {
       gimbalLastFrameReceivedAt = 0
     }
   } finally {
+    overlayClock.value = Date.now()
     gimbalFrameRefreshing = false
   }
 }
 
 async function sendGimbalCommand(command: string, parameters: GimbalCameraCommand['parameters'] = {}, refreshStatusAfter = true) {
-  if (!canGimbalCommand(command)) {
+  if (command !== 'PTZ_STOP' && !canGimbalCommand(command)) {
     gimbalMessage.value = '适配器未启用或未声明此指令，未发送设备命令'
     return false
   }
@@ -368,7 +424,7 @@ function startGimbalMove(direction: string) {
       .then(success => { if (!success && gimbalMoveStopGuard.active.value) stopGimbalMove() })
   }
   renewMove()
-  gimbalMoveRenewTimer = window.setInterval(renewMove, 300)
+  gimbalMoveRenewTimer = window.setInterval(renewMove, 200)
 }
 
 function stopGimbalMove() {
@@ -382,6 +438,12 @@ async function toggleGimbalRecording() {
 
 onMounted(async () => {
   viewActive = true
+  freshnessTimer = window.setInterval(() => { overlayClock.value = Date.now() }, 500)
+  if (localEdition) {
+    // Keep Unity camera switching, without starting backend and device polling.
+    subscribe()
+    return
+  }
   gimbalMoveStopGuard.attach()
   store.connectFrameStream()
   await Promise.all([store.refreshOverview(), radarStore.refresh(true), refreshSpatial()])
@@ -390,8 +452,10 @@ onMounted(async () => {
   focusedCameraId.value = overview.value.focusedCameraId || sensors.value[0]?.cameraId || 'uav_01'
   activeSourceId.value = focusedCameraId.value
   await store.select(focusedCameraId.value)
+  if (!viewActive) return
   subscribe(focusedCameraId.value)
   await nextTick()
+  if (!viewActive) return
   window.dispatchEvent(new CustomEvent('unity-runtime-track', { detail: { duration: 900 } }))
   void store.refreshFrames(false)
   statusTimer = window.setInterval(() => {
@@ -401,7 +465,7 @@ onMounted(async () => {
   spectrumTimer = window.setInterval(() => void refreshRadar(), 100)
   spatialTimer = window.setInterval(() => void refreshSpatial(), 2000)
   gimbalTimer = window.setInterval(() => void refreshGimbalStatus(), 3000)
-  gimbalFrameTimer = window.setInterval(() => void refreshGimbalFrame(), 100)
+  gimbalFrameTimer = window.setInterval(() => void refreshGimbalFrame(), 40)
 })
 
 watch(
@@ -428,38 +492,47 @@ onBeforeUnmount(() => {
     jpegFallback: false,
   })
   if (statusTimer) window.clearInterval(statusTimer)
+  if (freshnessTimer) window.clearInterval(freshnessTimer)
   if (spectrumTimer) window.clearInterval(spectrumTimer)
   if (gimbalTimer) window.clearInterval(gimbalTimer)
   if (gimbalFrameTimer) window.clearInterval(gimbalFrameTimer)
   if (spatialTimer) window.clearInterval(spatialTimer)
   if (gimbalFrameUrl.value) URL.revokeObjectURL(gimbalFrameUrl.value)
-  store.disconnectFrameStream()
-  store.disposeFrames('SYSTEM_OVERVIEW')
+  store.clearSession()
   store.markUnityBridgeReady('SYSTEM_OVERVIEW', false)
 })
 </script>
 
 <template>
   <ConsoleLayout title="光电视觉" eyebrow="ELECTRO-OPTICAL VISION">
-    <p v-if="store.error" role="alert">{{ store.error }}；连接恢复后自动重新获取视频状态。</p>
+    <p v-if="!localEdition && store.error" role="alert">{{ store.error }}</p>
     <template #actions>
       <span class="top-chip" :class="{ online: linkOnline }"><Zap :size="14" />{{ linkLabel }}</span>
-      <span class="top-chip"><Camera :size="14" />{{ onlineSources }}/{{ totalSources }} 路在线</span>
+      <span class="top-chip"><Camera :size="14" />{{ simulatedCount ? '仿真 ' + simulatedCount + ' 路 · ' : '' }}{{ localEdition ? '实时不可用' : '平台 ' + onlineSources + '/' + totalSources }}</span>
     </template>
 
     <section class="vision-stage">
       <header class="stage-header">
         <div class="stage-heading">
           <span class="stage-icon"><ScanLine :size="19" /></span>
-          <span><b>{{ activeVisionMode === 'relay' ? '七路协同视觉回传' : '云台相机控制台' }}</b><small>{{ activeVisionMode === 'relay' ? '6 路摄像头 + 1 路电子探测仪，点击右侧视角切换主屏' : '独立云台相机 · 实时视频与设备控制' }}</small></span>
+          <span><b>{{ activeVisionMode === 'relay' ? '七路协同回传' : '云台控制' }}</b><small>{{ activeVisionMode === 'relay' ? '6 路摄像头 · 1 路电子探测仪' : '独立相机 · 视频回传' }}</small></span>
+          <ContextHelp v-if="activeVisionMode === 'gimbal'" title="云台相机说明">
+            <p><strong>画面来源</strong>云台相机通过独立的 Gateway WebSocket 接收 JPEG 视频帧。等待画面时，请检查相机和网关连接。</p>
+            <p><strong>识别框</strong>“绿船识别框”只切换画面中的标记。识别授权和执行模式请查看“绿船识别”面板。</p>
+          </ContextHelp>
+          <ContextHelp v-else title="协同回传说明">
+            <p><strong>切换画面</strong>在通道列表中选择摄像头或电子探测仪。电子探测视图可同时查看二维实时频谱和三维时频趋势。</p>
+            <p><strong>空间态势</strong>收到 SAN60 空间测量数据后，可切换查看空间轨迹和功率体素。</p>
+          </ContextHelp>
         </div>
         <div class="stage-actions">
           <div class="vision-mode-switch" aria-label="光电视觉画面切换">
             <button type="button" :class="{ active: activeVisionMode === 'relay' }" @click="activeVisionMode = 'relay'">协同回传</button>
             <button type="button" :class="{ active: activeVisionMode === 'gimbal' }" @click="activeVisionMode = 'gimbal'">云台相机</button>
           </div>
+          <label v-if="activeVisionMode === 'gimbal'" class="recognition-switch"><input v-model="showRecognition" :disabled="localEdition" type="checkbox" />绿船识别框</label>
           <div v-if="activeVisionMode === 'relay'" class="combined-mode" aria-label="二维与三维联合探测视图">
-            <span>2D 实时频谱</span><i>+</i><span>3D 时频趋势</span>
+            <span>2D 频谱</span><i>+</i><span>3D 时频趋势</span>
             <button type="button" :class="{ active: activeSpatialMode === 'spatial' }" :disabled="!spatialAvailable" :title="spatialAvailable ? '查看 SAN60 空间轨迹与功率体素' : '等待 SAN60 BAG 空间测量数据'" @click="activeSpatialMode = activeSpatialMode === 'spatial' ? 'waterfall' : 'spatial'">{{ spatialAvailable ? '空间态势' : '空间待数据' }}</button>
           </div>
           <button class="fullscreen-button" type="button" @click="openFullscreen"><Maximize2 :size="15" />全屏</button>
@@ -470,7 +543,7 @@ onBeforeUnmount(() => {
         <div class="main-column" :class="{ 'spatial-mode': detectorSelected && activeSpatialMode === 'spatial' }">
           <section class="primary-viewer" :class="{ 'camera-mode': !detectorSelected }">
             <div class="source-identity">
-              <span>{{ detectorSelected ? `ELECTRONIC DETECTOR · ${activeSpatialMode === 'spatial' ? 'SPACE' : '2D + 3D'}` : 'OPTICAL CAMERA · LIVE' }}</span>
+              <span :class="{ expired: detectorSelected ? !detectorFresh : activeCamera?.status === 'STALE' }">{{ detectorSelected ? detectorLabel : activeLabel }}</span>
               <b>{{ detectorSelected ? '电子探测仪 01' : (activeCamera ? channelLabel(activeCamera) : '视觉通道') }}</b>
             </div>
 
@@ -518,16 +591,16 @@ onBeforeUnmount(() => {
               </template>
               <template v-else>
                 <aside class="detector-summary">
-                  <article><span>扫描方位</span><b>000° — 360°</b></article>
-                  <article><span>有效半径</span><b>{{ (radarRange / 1000).toFixed(1) }} km</b></article>
-                  <article><span>发现目标</span><b>{{ String(detectorCount).padStart(2, '0') }}</b></article>
+                  <article><span>视图方位</span><b>000° — 360°</b></article>
+                  <article><span>显示半径</span><b>{{ detectorFresh ? (radarRange / 1000).toFixed(1) + ' km' : '—' }}</b></article>
+                  <article><span>发现目标</span><b>{{ detectorFresh ? String(detectorCount).padStart(2, '0') : '—' }}</b></article>
                 </aside>
-                <div class="radar-wrap"><div class="radar-scope" :class="{ offline: !radar?.connected }">
+                <div class="radar-wrap"><div class="radar-scope" :class="{ offline: !detectorFresh }">
                   <span class="bearing north">N · 000°</span><span class="bearing east">090°</span><span class="bearing south">180°</span><span class="bearing west">270°</span><i class="radar-sweep" />
                   <button v-for="point in radarPoints" :key="`${point.item.deviceId}-${point.item.id}`" class="radar-point" type="button" :style="point.style" :title="`${point.label} · ${point.item.range?.toFixed(1) ?? '--'} m`"><span>{{ point.label }}</span></button>
-                  <div v-if="!radar?.connected || !radarPoints.length" class="radar-empty"><Radio :size="22" /><b>{{ radar?.connected ? '等待电子探测目标' : '等待电子探测数据' }}</b><small>等待二维电子探测数据</small></div>
+                  <div v-if="!detectorFresh || !radarPoints.length" class="radar-empty"><Radio :size="22" /><b>{{ detectorFresh ? '暂无探测目标' : detectorLabel }}</b></div>
                 </div></div>
-                <aside v-if="radar?.latestTargetId" class="target-alert"><span>目标告警 · TRACKING</span><b>{{ radar.latestTargetId }}</b><small>实时电子探测目标</small></aside>
+                <aside v-if="detectorFresh && radar?.latestTargetId" class="target-alert"><span>目标告警</span><b>{{ radar.latestTargetId }}</b><small>电子探测目标</small></aside>
               </template>
             </div>
 
@@ -537,17 +610,21 @@ onBeforeUnmount(() => {
                    producing frames off-screen, but must not cover this image
                    with its unrelated presentation/global camera. -->
               <img v-if="activeCamera && frames[activeCamera.cameraId]" :src="frames[activeCamera.cameraId]" :alt="channelLabel(activeCamera)" />
-              <div v-else class="camera-empty"><Radio :size="24" /><b>正在连接所选相机</b><small>{{ activeCamera?.displayName || '等待选择摄像头' }}</small></div>
-              <div class="camera-reticle" aria-hidden="true" />
-              <div class="camera-telemetry"><span>{{ activeCamera?.source || 'ROS / UNITY' }}</span><span>{{ activeCamera?.width || '--' }} × {{ activeCamera?.height || '--' }}</span><span>{{ activeCamera?.viewType === 'DOWN' ? '下视' : '前视' }}</span></div>
+              <div v-else class="camera-empty"><Radio :size="24" /><b>{{ localEdition ? '连接平台后查看回传' : '尚未收到相机画面' }}</b><small>{{ activeCamera?.displayName || '请选择摄像头' }}</small></div>
+              <div v-if="selectedFresh" class="camera-reticle" aria-hidden="true" />
+              <div v-if="activeCamera && frames[activeCamera.cameraId]" class="camera-telemetry">
+                <span>{{ activeCamera.source }}</span><span>{{ activeCamera.width || '--' }} × {{ activeCamera.height || '--' }}</span>
+                <span v-if="!selectedFresh" class="expired">仅显示最后一帧</span>
+                <span v-else>{{ activeCamera.viewType === 'DOWN' ? '下视' : '前视' }}</span>
+              </div>
             </div>
           </section>
 
           <footer class="source-metrics">
             <article><span class="metric-icon"><ScanLine :size="15" /></span><p><small>当前信号源</small><b>{{ detectorSelected ? `电子探测仪 01 · ${activeSpatialMode === 'spatial' ? '空间态势' : '2D + 3D'}` : activeCamera?.displayName }}</b></p></article>
-            <article><span class="metric-icon"><Radio :size="15" /></span><p><small>端到端延迟</small><b>{{ detectorSelected ? detectorUpdatedAgo : `${activeCamera?.latencyMs?.toFixed(0) || '--'} ms` }}</b></p></article>
-            <article><span class="metric-icon"><Zap :size="15" /></span><p><small>数据刷新率</small><b>{{ detectorSelected ? (spectrumHistoryRate ? `${spectrumHistoryRate.toFixed(1)} Hz` : (radar?.connected ? '实时数据' : '-- Hz')) : `${activeCamera?.fps?.toFixed(1) || stats?.measuredFps?.toFixed(1) || '--'} FPS` }}</b></p></article>
-            <article><span class="metric-icon"><Crosshair :size="15" /></span><p><small>接收状态</small><b>{{ detectorSelected ? (radar?.connected ? '电子探测在线' : '等待数据') : (activeCamera?.status === 'ONLINE' ? '实时接收中' : '等待画面') }}</b></p></article>
+            <article><span class="metric-icon"><Radio :size="15" /></span><p><small>距上次采集</small><b>{{ detectorSelected ? detectorUpdatedAgo : sourceAge }}</b></p></article>
+            <article><span class="metric-icon"><Zap :size="15" /></span><p><small>数据刷新率</small><b>{{ detectorSelected ? (detectorFresh && spectrumActive && spectrumHistoryRate ? spectrumHistoryRate.toFixed(1) + ' Hz' : '—') : activeCamera?.fps ? activeCamera.fps.toFixed(1) + ' FPS' : '—' }}</b></p></article>
+            <article><span class="metric-icon"><Crosshair :size="15" /></span><p><small>接收状态</small><b>{{ detectorSelected ? detectorLabel : activeLabel }}</b></p></article>
           </footer>
         </div>
 
@@ -555,13 +632,13 @@ onBeforeUnmount(() => {
           <header><b>七路信号源</b><span>点击切换主屏</span></header>
           <div class="source-grid">
             <button class="source-card detector-card" :class="{ active: detectorSelected }" type="button" @click="selectSource(DETECTOR_ID)">
-              <span class="card-tag"><i :class="{ online: radar?.connected }" />电子探测 · 2D / 3D</span><span class="mini-radar"><i /></span>
-              <footer><span><b>电子探测仪 01</b><small>{{ spectrumActive ? `${formatGhz(radar?.spectrumPeakHz)} · ${radar?.spectrumPeakDbm?.toFixed(1)} dBm` : `${detectorCount} 个目标 · ${radar?.connected ? '正在扫描' : '等待数据'}` }}</small></span><em>{{ radar?.connected ? 'ONLINE' : 'OFFLINE' }}</em></footer>
+              <span class="card-tag"><i :class="{ online: detectorFresh }" />电子探测 · 2D / 3D</span><span class="mini-radar"><i v-if="detectorFresh && detectorCount" /></span>
+              <footer><span><b>电子探测仪 01</b><small>{{ !detectorFresh ? detectorLabel : spectrumActive ? `${formatGhz(radar?.spectrumPeakHz)} · ${radar?.spectrumPeakDbm?.toFixed(1) ?? '—'} dBm` : `${detectorCount} 个目标` }}</small></span><em>{{ detectorFresh ? 'ONLINE' : 'OFFLINE' }}</em></footer>
             </button>
             <button v-for="sensor in sensors" :key="sensor.cameraId" class="source-card camera-card" :class="{ active: activeSourceId === sensor.cameraId }" type="button" @click="selectSource(sensor.cameraId)">
               <img v-if="frames[sensor.cameraId]" :src="frames[sensor.cameraId]" :alt="channelLabel(sensor)" /><span v-else class="camera-grid-placeholder" />
-              <span class="card-tag"><i :class="{ online: sensor.status === 'ONLINE' }" />{{ channelLabel(sensor) }}</span>
-              <footer><span><b>{{ shortDeviceLabel(sensor) }}</b><small>{{ sensor.viewType === 'DOWN' ? '吊舱相机' : '船艏相机' }} · {{ sensor.status === 'ONLINE' ? '实时' : '等待' }}</small></span><em>{{ sensor.fps ? `${sensor.fps.toFixed(0)} FPS` : '-- FPS' }}</em></footer>
+              <span class="card-tag"><i :class="{ online: sensor.status === 'ONLINE' && !sensor.simulated }" />{{ channelLabel(sensor) }}</span>
+              <footer><span><b>{{ shortDeviceLabel(sensor) }}</b><small>{{ sensor.stateLabel }}</small></span><em>{{ sensor.fps ? `${sensor.fps.toFixed(0)} FPS` : '-- FPS' }}</em></footer>
             </button>
           </div>
           <footer class="rail-status"><span>当前选择</span><b>{{ detectorSelected ? '电子探测仪 01' : (activeCamera ? channelLabel(activeCamera) : '--') }}</b></footer>
@@ -570,12 +647,18 @@ onBeforeUnmount(() => {
 
       <div v-else class="gimbal-stage-grid">
         <section class="gimbal-video-viewer">
-          <div class="source-identity"><span>GIMBAL CAMERA · LIVE</span><b>{{ gimbalStatus?.deviceName || '独立云台相机' }}</b></div>
-          <img v-if="gimbalFrameUrl" :src="gimbalFrameUrl" alt="云台相机实时画面" />
+          <div class="source-identity"><span>GIMBAL CAMERA</span><b>{{ gimbalStatus?.deviceName || '独立云台相机' }}</b></div>
+          <img v-if="gimbalFrameUrl" :src="gimbalFrameUrl" alt="云台相机画面" />
           <video v-else-if="gimbalStatus?.connected && gimbalStatus.playbackUrl" :src="gimbalStatus.playbackUrl" autoplay muted playsinline controls />
-          <div v-else class="gimbal-video-empty"><Radio :size="28" /><b>等待云台视频帧</b><small>{{ gimbalStatus?.detail || '正在连接 gimbal_01_a10tr · 1280 × 720' }}</small><small>独立 Gateway WebSocket · image/jpeg</small></div>
-          <div class="gimbal-osd"><span>实测 {{ gimbalFrameFps ? `${gimbalFrameFps.toFixed(1)} FPS` : '-- FPS' }}</span><span>EO {{ gimbalStatus?.opticalZoom?.toFixed(2) || '--' }}×</span><span>IR {{ gimbalStatus?.infraredZoom?.toFixed(1) || '--' }}×</span><span>LRF -- m</span></div>
-          <div class="gimbal-telemetry"><span>Yaw {{ gimbalStatus?.yawDegrees?.toFixed(2) ?? '--' }}°</span><span>Pitch {{ gimbalStatus?.pitchDegrees?.toFixed(2) ?? '--' }}°</span><span>{{ gimbalStatus?.streamProtocol || '等待视频协议' }}</span></div>
+          <div v-else class="gimbal-video-empty"><Radio :size="28" /><b>{{ localEdition ? '连接平台后查看云台视频' : gimbalStatus?.connected ? '暂无云台视频帧' : '云台未连接' }}</b><small v-if="gimbalStatus?.detail">{{ gimbalStatus.detail }}</small></div>
+          <svg v-if="gimbalFrameUrl && detectionOverlay" class="boat-detection-overlay" :viewBox="`0 0 ${detectionOverlay.imageWidth} ${detectionOverlay.imageHeight}`" preserveAspectRatio="xMidYMid meet" aria-label="绿船检测框">
+            <g v-for="(detection, index) in detectionOverlay.detections" :key="index">
+              <rect :x="detection.bbox[0]" :y="detection.bbox[1]" :width="detection.bbox[2]! - detection.bbox[0]!" :height="detection.bbox[3]! - detection.bbox[1]!" />
+              <text :x="detection.bbox[0]" :y="Math.max(18, detection.bbox[1]! - 6)">绿船 {{ (detection.confidence * 100).toFixed(0) }}%</text>
+            </g>
+          </svg>
+          <div v-if="gimbalFrameUrl || gimbalStatus?.connected" class="gimbal-osd"><span>实测 {{ gimbalFrameFps ? `${gimbalFrameFps.toFixed(1)} FPS` : '-- FPS' }}</span><span v-if="showRecognition">{{ detectionOverlay ? `绿船 ${detectionOverlay.detections.length} 艘 · 框延迟 ${Math.max(0, overlayClock - detectionOverlay.frameTimestamp)} ms` : '等待新识别结果' }}</span><span>EO {{ gimbalStatus?.opticalZoom?.toFixed(2) || '--' }}×</span><span>IR {{ gimbalStatus?.infraredZoom?.toFixed(1) || '--' }}×</span><span>LRF -- m</span></div>
+          <div v-if="gimbalStatus?.connected" class="gimbal-telemetry"><span>Yaw {{ gimbalStatus?.yawDegrees?.toFixed(2) ?? '--' }}°</span><span>Pitch {{ gimbalStatus?.pitchDegrees?.toFixed(2) ?? '--' }}°</span><span>{{ gimbalStatus?.streamProtocol || '等待视频协议' }}</span></div>
         </section>
         <aside class="gimbal-control-panel">
           <div class="gimbal-speed"><b>控制等级</b><input v-model.number="gimbalSpeed" type="range" min="1" max="10"><b>{{ gimbalSpeed }}</b></div>
@@ -593,9 +676,10 @@ onBeforeUnmount(() => {
           <div class="gimbal-adjust-row"><span>EO Zoom</span><button type="button" :disabled="!canGimbalCommand('EO_ZOOM')" title="适配器尚未开放经验证的可见光变倍" @click="sendGimbalCommand('EO_ZOOM', { direction: 'IN', speed: 4 })">＋</button><b>{{ gimbalStatus?.opticalZoom?.toFixed(1) || '--' }}</b><button type="button" :disabled="!canGimbalCommand('EO_ZOOM')" title="适配器尚未开放经验证的可见光变倍" @click="sendGimbalCommand('EO_ZOOM', { direction: 'OUT', speed: 4 })">－</button></div>
           <div class="gimbal-adjust-row"><span>IR DZoom</span><button type="button" :disabled="!canGimbalCommand('IR_DZOOM')" title="适配器尚未开放红外变倍" @click="sendGimbalCommand('IR_DZOOM', { direction: 'IN', speed: 1 })">＋</button><b>{{ gimbalStatus?.infraredZoom?.toFixed(1) || '--' }}</b><button type="button" :disabled="!canGimbalCommand('IR_DZOOM')" title="适配器尚未开放红外变倍" @click="sendGimbalCommand('IR_DZOOM', { direction: 'OUT', speed: 1 })">－</button></div>
           <div class="gimbal-adjust-row"><span>EO Focus</span><button type="button" :disabled="!canGimbalCommand('EO_FOCUS')" @click="sendGimbalCommand('EO_FOCUS', { direction: 'NEAR', speed: 4 })">＋</button><b>AF</b><button type="button" :disabled="!canGimbalCommand('EO_FOCUS')" @click="sendGimbalCommand('EO_FOCUS', { direction: 'FAR', speed: 4 })">－</button></div>
-          <div class="gimbal-switches"><label>显示九宫格视图层<input type="checkbox" :disabled="!canGimbalCommand('GRID') || gimbalBusy" @change="sendGimbalCommand('GRID', { enabled: ($event.target as HTMLInputElement).checked })"></label><label>数字罗盘<input type="checkbox" :disabled="!canGimbalCommand('COMPASS') || gimbalBusy" @change="sendGimbalCommand('COMPASS', { enabled: ($event.target as HTMLInputElement).checked })"></label><label>手动聚焦<input type="checkbox" :disabled="!canGimbalCommand('EO_FOCUS') || gimbalBusy" @change="sendGimbalCommand('EO_FOCUS', { manual: ($event.target as HTMLInputElement).checked })"></label><label>KLV<input type="checkbox" :disabled="!canGimbalCommand('KLV') || gimbalBusy" @change="sendGimbalCommand('KLV', { enabled: ($event.target as HTMLInputElement).checked })"></label></div>
+          <div class="gimbal-switches"><label>九宫格<input type="checkbox" :disabled="!canGimbalCommand('GRID') || gimbalBusy" @change="sendGimbalCommand('GRID', { enabled: ($event.target as HTMLInputElement).checked })"></label><label>数字罗盘<input type="checkbox" :disabled="!canGimbalCommand('COMPASS') || gimbalBusy" @change="sendGimbalCommand('COMPASS', { enabled: ($event.target as HTMLInputElement).checked })"></label><label>手动聚焦<input type="checkbox" :disabled="!canGimbalCommand('EO_FOCUS') || gimbalBusy" @change="sendGimbalCommand('EO_FOCUS', { manual: ($event.target as HTMLInputElement).checked })"></label><label>KLV<input type="checkbox" :disabled="!canGimbalCommand('KLV') || gimbalBusy" @change="sendGimbalCommand('KLV', { enabled: ($event.target as HTMLInputElement).checked })"></label></div>
           <div class="gimbal-capture"><button type="button" :disabled="!canGimbalCommand('SNAPSHOT') || gimbalBusy" @click="sendGimbalCommand('SNAPSHOT')">拍照 (SD)</button><button type="button" :disabled="!canGimbalCommand(gimbalRecording ? 'RECORD_STOP' : 'RECORD_START') || gimbalBusy" @click="toggleGimbalRecording">{{ gimbalRecording ? '停止录像 (SD)' : '录像 (SD)' }}</button></div>
           <p class="gimbal-message" role="status">{{ gimbalMessage }}</p>
+          <GreenBoatRecognitionPanel @overlay="recognitionResult = $event" />
         </aside>
       </div>
     </section>
@@ -622,4 +706,15 @@ onBeforeUnmount(() => {
 @container workspace (max-width:900px){.vision-stage{height:auto;min-height:0;overflow:visible}.stage-header{height:auto;min-height:70px;flex-wrap:wrap;padding-block:10px}.stage-grid{grid-template-columns:1fr;height:auto}.main-column{grid-template-rows:520px auto}.source-metrics{grid-template-columns:1fr 1fr}.source-rail{grid-template-rows:auto 650px 50px}.radar-wrap{inset:70px 36px 20px}.spectrum-summary{top:68px;left:12px;width:150px}.spectrum-panel{inset:62px 18px 20px 180px;padding:12px}}
 @media(prefers-reduced-motion:reduce){.radar-sweep{animation:none}.source-card{transition:none}}
 .gimbal-video-viewer>img{position:absolute;inset:0;width:100%;height:100%;object-fit:contain;background:#05070a}
+.camera-empty small{font-size:10px}
+.camera-telemetry span{padding:6px 8px;border:1px solid #24505a;border-radius:4px;background:#061a20ee;color:#c6e2e2;font:9px ui-monospace,monospace}
+.recognition-switch{display:flex;align-items:center;gap:6px;color:#c6e2e2;font-size:12px;white-space:nowrap}
+.recognition-switch input{accent-color:#5ce0d0}
+.boat-detection-overlay{position:absolute;inset:0;z-index:3;width:100%;height:100%;pointer-events:none}
+.boat-detection-overlay rect{fill:none;stroke:#64ff83;stroke-width:2;vector-effect:non-scaling-stroke}
+.boat-detection-overlay text{fill:#64ff83;stroke:#051b0c;stroke-width:2;paint-order:stroke;font:16px sans-serif}
+.source-identity span.expired, .camera-telemetry .expired { color: #f2cd78; }
+.camera-telemetry span { overflow-wrap: anywhere; }
+.camera-empty small { font-size: 12px; }
+
 </style>

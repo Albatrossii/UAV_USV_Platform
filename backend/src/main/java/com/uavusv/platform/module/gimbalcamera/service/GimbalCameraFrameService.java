@@ -48,6 +48,10 @@ public class GimbalCameraFrameService {
     }
 
     public synchronized long receivedAtMillis() { return receivedAtMillis; }
+    public record FrameSnapshot(byte[] jpeg, long timestamp) {}
+    public synchronized FrameSnapshot snapshot() {
+        return new FrameSnapshot(jpeg == null ? null : jpeg.clone(), receivedAtMillis);
+    }
     public synchronized int width() { return width; }
     public synchronized int height() { return height; }
 }

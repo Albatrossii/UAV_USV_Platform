@@ -1,23 +1,27 @@
 <script setup lang="ts">
-import { computed, onBeforeUnmount, onMounted, ref, shallowRef, watch } from 'vue'
+import { computed, onBeforeUnmount, onMounted, reactive, ref, shallowRef, watch } from 'vue'
 import { Crosshair, Expand, Flag, LocateFixed, MapPin, Minus, Navigation, Plus } from '@lucide/vue'
 import type { MapCoordinate, MapFeature } from '@/types/groundStationMap'
+import { gcj02ToWgs84, wgs84ToGcj02 } from '@/utils/mapCoordinates'
+import { hasTile, loadTileIndex, tileCacheKey, vMapTile } from '@/services/mapTileCache'
+import MapCachePanel from './MapCachePanel.vue'
+import { mapScale, rasterUrl } from './mapCoverage'
 import {
   clamp,
   fitMapBounds,
   isMapCoordinate,
   nearestWorldX,
-  projectMapCoordinate,
-  unprojectMapCoordinate,
+  projectMapCoordinate as projectWgs84,
+  unprojectMapCoordinate as unprojectWgs84,
   wrapWorldX,
   type WorldPoint,
 } from './mapProjection'
 import { nearestOfflineZoom, offlineMapContainsPoint, offlineMapCoversTile, parseOfflineMap, type OfflineMap } from './offlineMap'
 
 type MapTool = 'pan' | 'waypoint' | 'takeoff' | 'roi' | 'fence' | 'rally'
-type Basemap = 'overview' | 'offline' | 'street' | 'satellite'
+type Basemap = 'satellite' | 'overview' | 'offline' | 'street' | 'gaode' | 'sentinel'
 type PointerGesture = { id: number; start: WorldPoint; center: WorldPoint }
-type MapTile = { key: string; url: string; left: number; top: number; size: number }
+type MapTile = { key: string; url: string; left: number; top: number; size: number; zoom: number; column: number; row: number }
 
 const props = defineProps<{
   features: MapFeature[]
@@ -25,19 +29,24 @@ const props = defineProps<{
   center?: MapCoordinate | null
   selectedId?: string | null
   defaultSatellite?: boolean
+  liveSatellite?: boolean
+  initialSatellite?: 'gaode' | 'sentinel'
+  viewOwner?: string | null
 }>()
 const emit = defineEmits<{ place: [coordinate: MapCoordinate]; select: [id: string] }>()
 
 const streetMaxZoom = 19
+const gaodeMaxZoom = 18
 const overviewMaxZoom = 4 // The bundled 4096 px image has one source pixel per map pixel at Z4.
 const tileSize = 256
 const worldCenter = { x: 0.5, y: 0.5 }
 const defaultXyz = 'https://tile.openstreetmap.org/{z}/{x}/{y}.png'
-const satelliteXyz = 'https://services.arcgisonline.com/ArcGIS/rest/services/World_Imagery/MapServer/tile/{z}/{y}/{x}'
 const xyzTemplate = (import.meta.env.VITE_GROUND_STATION_XYZ_TILES as string | undefined)?.trim() || defaultXyz
 const xyzAttribution = (import.meta.env.VITE_GROUND_STATION_XYZ_ATTRIBUTION as string | undefined)?.trim()
 const isOsm = xyzTemplate === defaultXyz
 const offlineMapBase = `${import.meta.env.BASE_URL}ground-station/offline-map`
+const gaodeCacheBase = `${import.meta.env.BASE_URL}ground-station/gaode-local`
+const satelliteXyz = 'https://services.arcgisonline.com/ArcGIS/rest/services/World_Imagery/MapServer/tile/{z}/{y}/{x}'
 const satelliteUrl = 'https://www.amap.com/ssr/embed/view?lng=106.6065&lat=29.5346&zoom=17&maptype=satellite&platform=pc'
 const toolNames: Record<MapTool, string> = {
   pan: '平移地图', waypoint: '添加航点', takeoff: '设置起飞点', roi: '设置兴趣点',
@@ -57,21 +66,43 @@ const dimensions = ref({ width: 0, height: 0 })
 const camera = ref({ ...worldCenter, zoom: 0 })
 const cursor = ref<WorldPoint | null>(null)
 const dragging = ref(false)
-const basemap = ref<Basemap>('overview')
+const basemap = ref<Basemap>(props.liveSatellite && (navigator.onLine || props.initialSatellite !== 'sentinel')
+  ? (props.initialSatellite ?? 'gaode') : 'overview')
 const offlineMap = shallowRef<OfflineMap | null>(null)
+const gaodeCache = shallowRef<{ center: MapCoordinate; tiles: Set<string>; revision: string } | null>(null)
 const loadingOfflineMap = ref(true)
 const networkAvailable = ref(navigator.onLine)
+const onlineGeneration = ref(0)
+const usesImageTiles = computed(() => basemap.value === 'gaode' || basemap.value === 'sentinel')
 const showingSatellite = ref(false)
 const loadedTiles = ref(new Set<string>())
 const satellite = ref<'loading' | 'ready' | 'unavailable'>('loading')
 const failedTiles = ref(new Set<string>())
+const loadingGaodeCache = ref(!!props.liveSatellite)
+const previousZoom = shallowRef<MapTile[]>([])
+const decodedImages = reactive(new Set<string>())
+const failedImages = reactive(new Map<string, number>())
 let manifestRequest: AbortController | undefined
+let gaodeCacheRequest: AbortController | undefined
 let mapTouched = false
 let centerChangedDuringLoad = false
 let gesture: PointerGesture | undefined
 let observer: ResizeObserver | undefined
 let satelliteImage: HTMLImageElement | undefined
 let lastWheelAt = 0
+
+// Only satellite display uses GCJ02. RTK, saved plans and emitted points stay WGS84.
+function projectMapCoordinate(point: MapCoordinate): WorldPoint {
+  if (basemap.value !== 'gaode') return projectWgs84(point)
+  const converted=wgs84ToGcj02(point.lat,point.lon)
+  return projectWgs84({lat:converted.latitude,lon:converted.longitude})
+}
+function unprojectMapCoordinate(point: WorldPoint): MapCoordinate {
+  const coordinate=unprojectWgs84(point)
+  if (basemap.value !== 'gaode') return coordinate
+  const converted=gcj02ToWgs84(coordinate.lat,coordinate.lon)
+  return {lat:converted.latitude,lon:converted.longitude}
+}
 
 const worldSize = computed(() => tileSize * 2 ** camera.value.zoom)
 const activeOfflineMap = computed(() => basemap.value === 'offline' ? offlineMap.value : null)
@@ -80,7 +111,7 @@ const worldFitZoom = computed(() => Math.max(0, Math.log2(Math.max(dimensions.va
 const minZoom = computed(() => basemap.value === 'overview' ? worldFitZoom.value : offlineDisplayFloor.value)
 const maxZoom = computed(() => basemap.value === 'overview'
   ? Math.max(overviewMaxZoom, worldFitZoom.value)
-  : activeOfflineMap.value?.maxZoom ?? streetMaxZoom)
+  : basemap.value === 'gaode' ? gaodeMaxZoom : activeOfflineMap.value?.maxZoom ?? streetMaxZoom)
 const visibleBounds = computed(() => ({
   left: camera.value.x - dimensions.value.width / (2 * worldSize.value),
   top: camera.value.y - dimensions.value.height / (2 * worldSize.value),
@@ -99,6 +130,29 @@ function fitWorldOverview() {
   setCamera(worldCenter, worldFitZoom.value)
 }
 
+// Keep only the last manual view per account. A live position or explicit center wins.
+function rememberView() {
+  if (!props.viewOwner) return
+  try {
+    const key = 'ground-station.view.v1:' + props.viewOwner
+    if (usesImageTiles.value || basemap.value === 'street') {
+      localStorage.setItem(key, JSON.stringify({ layer: basemap.value, ...camera.value }))
+    }
+  } catch { /* Browsing still works when storage is unavailable. */ }
+}
+function restoreView() {
+  if (!props.viewOwner || isMapCoordinate(props.center) || mapTouched) return
+  try {
+    const view = JSON.parse(localStorage.getItem('ground-station.view.v1:' + props.viewOwner) ?? 'null')
+    if (!view || !['gaode', 'sentinel', 'street'].includes(view.layer)
+      || !Number.isFinite(view.x) || !Number.isFinite(view.y) || view.x < 0 || view.x >= 1 || view.y < 0 || view.y > 1
+      || !Number.isInteger(view.zoom) || view.zoom < 0 || view.zoom > streetMaxZoom) return
+    basemap.value = view.layer
+    setCamera(view, view.zoom)
+    mapTouched = true
+  } catch { /* Ignore a malformed optional view, leaving the plan untouched. */ }
+}
+
 function centerOfflineMap() {
   const map = offlineMap.value
   if (!map) return
@@ -111,13 +165,20 @@ function resetView() {
   const map = activeOfflineMap.value
   if (isMapCoordinate(props.center)) setCamera(projectMapCoordinate(props.center), map ? nearestOfflineZoom(map, 14) : 14)
   else if (map) centerOfflineMap()
-  else fitWorldOverview()
+  else if (basemap.value === 'gaode' && gaodeCache.value) {
+    setCamera(projectWgs84(gaodeCache.value.center), 16)
+  }
+  else if (basemap.value === 'sentinel' && props.initialSatellite === 'sentinel') {
+    setCamera(projectMapCoordinate({ lat: 29.5346, lon: 106.6065 }), 14)
+  } else fitWorldOverview()
 }
 
 function resetByUser() {
   mapTouched = true
+  failedImages.clear()
   if (basemap.value === 'overview') fitWorldOverview()
   else resetView()
+  rememberView()
 }
 
 function atScreen(point: WorldPoint): WorldPoint {
@@ -157,6 +218,7 @@ function zoomBy(delta: number, anchor = screenCenter()) {
     x: worldAnchor.x - (anchor.x - mid.x) / nextSize,
     y: worldAnchor.y - (anchor.y - mid.y) / nextSize,
   }, nextZoom)
+  rememberView()
 }
 
 const validFeatures = computed(() => props.features.flatMap(feature => {
@@ -202,14 +264,8 @@ const markers = computed(() => validFeatures.value.flatMap(({ feature, points })
 }))
 
 const coords = computed(() => unprojectMapCoordinate(cursor.value ? atScreen(cursor.value) : camera.value))
-const scale = computed(() => {
-  const latitude = unprojectMapCoordinate(camera.value).lat * Math.PI / 180
-  const metersPerPixel = 40_075_016.69 * Math.cos(latitude) / worldSize.value
-  const maxDistance = metersPerPixel * 100
-  const magnitude = 10 ** Math.floor(Math.log10(maxDistance))
-  const distance = ([5, 2, 1].find(factor => factor * magnitude <= maxDistance) ?? 1) * magnitude
-  return { width: distance / metersPerPixel, label: distance >= 1000 ? `${distance / 1000} km` : `${distance} m` }
-})
+const centerLatitude = computed(() => unprojectMapCoordinate(camera.value).lat)
+const scale = computed(() => mapScale(centerLatitude.value, camera.value.zoom))
 
 function formatCoordinate(value: number, positive: string, negative: string) {
   return `${Math.abs(value).toFixed(5)}° ${value < 0 ? negative : positive}`
@@ -259,6 +315,7 @@ function finishGesture(event: PointerEvent) {
   const point = localPoint(event)
   if (!dragging.value && event.type === 'pointerup'
     && point.x >= 0 && point.y >= 0 && point.x <= dimensions.value.width && point.y <= dimensions.value.height) placeAt(point)
+  if (dragging.value) rememberView()
   gesture = undefined
   dragging.value = false
   if (surface.value.hasPointerCapture?.(event.pointerId)) surface.value.releasePointerCapture(event.pointerId)
@@ -280,6 +337,7 @@ function onKeyDown(event: KeyboardEvent) {
   if (delta) {
     mapTouched = true
     setCamera({ x: camera.value.x + delta.x * step, y: camera.value.y + delta.y * step })
+    rememberView()
   }
   else if (event.key === '+' || event.key === '=') zoomBy(1)
   else if (event.key === '-') zoomBy(-1)
@@ -292,12 +350,41 @@ function onKeyDown(event: KeyboardEvent) {
   event.preventDefault()
 }
 
+function localGaodeTile(zoom: number, column: number, row: number) {
+  const count = 2 ** zoom
+  const x = ((column % count) + count) % count
+  const cache = gaodeCache.value
+  const key = `${zoom}/${x}/${row}`
+  if (cache?.tiles.has(key)) {
+    const url = `${gaodeCacheBase}/${key}.jpg` + (cache.revision ? `?v=${cache.revision}` : '')
+    if (!failedImages.has(url)) return url
+  }
+  const url = onlineGaodeTile(zoom, x, row)
+  return hasTile(url) && !failedImages.has(url) ? url : ''
+}
+
+function onlineGaodeTile(zoom: number, x: number, y: number, retry = 0) {
+  return rasterUrl('gaode', zoom, x, y, retry)
+}
+
+function gaodeTileUrl(zoom: number, x: number, y: number) {
+  const local = localGaodeTile(zoom, x, y)
+  if (local || loadingGaodeCache.value) return local
+  // Only retry the failed tile, once, using the same provider's next host.
+  for (let i = 0; i < 2; i++) {
+    const url = onlineGaodeTile(zoom, x, y, i)
+    if (!failedImages.has(url) && (networkAvailable.value || decodedImages.has(url))) return url
+  }
+  return ''
+}
+
 const viewportTiles = computed(() => {
   const tiles: MapTile[] = []
   const layer = basemap.value
   const map = activeOfflineMap.value
   const displayZoom = camera.value.zoom
-  const zoom = map ? Math.max(displayZoom, map.minZoom) : displayZoom
+  const zoom = layer==='gaode' ? Math.min(gaodeMaxZoom,Math.floor(displayZoom))
+    : layer === 'sentinel' ? Math.min(14, Math.floor(displayZoom)) : map ? Math.max(displayZoom, map.minZoom) : displayZoom
   if (showingSatellite.value || layer === 'overview' || !dimensions.value.width || !dimensions.value.height
     || (map && (displayZoom < offlineDisplayFloor.value || !map.levels.includes(zoom)))) {
     return { tiles, outside: 0 }
@@ -317,18 +404,94 @@ const viewportTiles = computed(() => {
       }
       tiles.push({
         key: `${layer}/${zoom}/${column}/${row}`,
-        url: map
+        url: layer === 'gaode'
+          ? gaodeTileUrl(zoom, x, row)
+          : layer === 'sentinel'
+          ? rasterUrl('sentinel', zoom, x, row)
+          : map
           ? `${offlineMapBase}/tiles/${zoom}/${x}/${row}.${map.tileExtension}`
           : (layer === 'satellite' ? satelliteXyz : xyzTemplate).replace('{z}', String(zoom)).replace('{x}', String(x)).replace('{y}', String(row)),
         left: (column - left * count) * size,
         top: (row - top * count) * size,
         size,
+        zoom,column,row,
       })
     }
   }
   return { tiles, outside }
 })
 const visibleTiles = computed(() => viewportTiles.value.tiles)
+const cacheLayer = computed(() => {
+  const layer = basemap.value
+  return !showingSatellite.value && (layer === 'gaode' || layer === 'sentinel' || (layer === 'street' && isOsm)) ? layer : null
+})
+const unavailableTiles = computed(() => {
+  const failed = new Set<string>()
+  for (const url of failedImages.keys()) {
+    if (url.startsWith(gaodeCacheBase + '/')) failed.add(url.slice(gaodeCacheBase.length + 1).split('.jpg')[0]!)
+    else {
+      const key = tileCacheKey(url)
+      if (key) failed.add(key)
+    }
+  }
+  for (const tile of visibleTiles.value) {
+    const key = tileCacheKey(tile.url)
+    if (key && failedTiles.value.has(tile.key)) failed.add(key)
+  }
+  return failed
+})
+// Position coarser XYZ images in the same world coordinates as the requested tiles.
+// One parent can cover several gaps. Exact tiles are always drawn above it.
+function positionImage(zoom: number, column: number, row: number, url: string): MapTile {
+  const size = worldSize.value / 2 ** zoom
+  return { zoom, column, row, url, key: `${basemap.value}/${zoom}/${column}/${row}`, size,
+    left: column * size - visibleBounds.value.left * worldSize.value,
+    top: row * size - visibleBounds.value.top * worldSize.value }
+}
+const imagery = computed(() => {
+  const exact: MapTile[] = []
+  const parents = new Map<string, MapTile>()
+  let pending = false
+  let missing = false
+  let reduced = false
+  if (usesImageTiles.value) for (const tile of visibleTiles.value) {
+    const usable = tile.url && !failedImages.has(tile.url)
+    if (usable) exact.push(tile)
+    if (usable && decodedImages.has(tile.url)) continue
+    if (usable) pending = true
+    let parent: MapTile | undefined
+    if (basemap.value === 'gaode') {
+      for (let z = tile.zoom - 1; z >= 0; z--) {
+        const scale = 2 ** (tile.zoom - z)
+        const x = Math.floor(tile.column / scale)
+        const y = Math.floor(tile.row / scale)
+        const url = localGaodeTile(z, x, y)
+        if (!url) continue
+        parent = positionImage(z, x, y, url)
+        parents.set(parent.key, parent)
+        break
+      }
+    }
+    if (!usable && parent) reduced = true
+    if (!usable && !parent) missing = true
+  }
+  const background = pending ? previousZoom.value.map(t => positionImage(t.zoom, t.column, t.row, t.url)) : []
+  const tiles = [...background, ...[...parents.values()].sort((a,b) => a.zoom - b.zoom), ...exact]
+  return { tiles: [...new Map(tiles.map(tile => [tile.key, tile])).values()], pending, missing, reduced }
+})
+function imageFailed(url: string) {
+  if (!imagery.value.tiles.some(tile => tile.url === url)) return
+  failedImages.set(url, Date.now())
+}
+async function imageryLoaded(url: string, event: Event) {
+  const image = event.target as HTMLImageElement
+  try {
+    await image.decode?.()
+    if (image.isConnected) decodedImages.add(url)
+  } catch {
+    if (image.isConnected) imageFailed(url)
+  }
+}
 const outsideOfflineCoverage = computed(() => viewportTiles.value.outside > 0 && visibleTiles.value.length === 0)
 const showOfflineReturn = computed(() => {
   const map = activeOfflineMap.value
@@ -336,7 +499,15 @@ const showOfflineReturn = computed(() => {
 })
 
 const mapStatus = computed(() => {
-  if (showingSatellite.value) return '高德地图 · 在线浏览 · 双击放大'
+  if (showingSatellite.value) return '高德地图'
+  if (basemap.value === 'satellite') return 'Esri 卫星影像'
+  if (usesImageTiles.value) {
+    if ((basemap.value === 'gaode' && loadingGaodeCache.value) || imagery.value.pending) return '加载中'
+    if (imagery.value.missing) return '局部无影像 · 概览图补齐'
+    if (imagery.value.reduced) return '局部使用低分辨率缓存'
+    const cached = visibleTiles.value.length && visibleTiles.value.every(tile => tile.url.startsWith(gaodeCacheBase) || hasTile(tile.url))
+    return cached ? '本地缓存 · WGS84' : 'WGS84'
+  }
   const tiles = visibleTiles.value
   const failed = tiles.filter(tile => failedTiles.value.has(tile.key)).length
   const map = activeOfflineMap.value
@@ -350,11 +521,8 @@ const mapStatus = computed(() => {
   }
   if (basemap.value === 'street') {
     if (failed && failed === tiles.length) return '在线街道底图不可用'
-    return failed ? '部分在线街道瓦片不可用' : '在线街道底图'
-  }
-  if (basemap.value === 'satellite') {
-    if (failed && failed === tiles.length) return '在线卫星影像不可用'
-    return failed ? '部分卫星瓦片不可用' : '卫星实景 · 可添加点位'
+    if (failed) return '部分街道瓦片不可用'
+    return tiles.length && tiles.every(tile => hasTile(tile.url)) ? '本地缓存 · 街道' : '街道底图'
   }
   if (satellite.value === 'loading') return '载入全球卫星概览'
   if (satellite.value === 'unavailable') return '地图网格'
@@ -363,27 +531,30 @@ const mapStatus = computed(() => {
 
 function setBasemap(layer: Basemap) {
   if (layer === basemap.value || (layer === 'offline' && !offlineMap.value)) return
+  const coordinate=unprojectMapCoordinate(camera.value)
   basemap.value = layer
   if (layer === 'overview') fitWorldOverview()
-  else setCamera(camera.value, Math.round(camera.value.zoom))
+  else setCamera(projectMapCoordinate(coordinate), Math.round(camera.value.zoom))
+  previousZoom.value = []
+  decodedImages.clear()
+  failedImages.clear()
   loadedTiles.value.clear()
   failedTiles.value.clear()
 }
 
 function selectBasemap(event: Event) {
   const layer = (event.currentTarget as HTMLSelectElement).value
-  if (layer === 'satellite') {
-    if (networkAvailable.value) {
-      showPlanningMap()
-      setBasemap('satellite')
-    }
+  if (layer === 'amap-view') {
+    if (networkAvailable.value) showingSatellite.value = true
     return
   }
-  if (layer !== 'overview' && layer !== 'offline' && layer !== 'street' && layer !== 'satellite') return
+  if (layer !== 'satellite' && layer !== 'overview' && layer !== 'offline' && layer !== 'street' && layer !== 'gaode' && layer !== 'sentinel') return
   showPlanningMap()
+  if (layer === 'gaode' && !gaodeCache.value && !gaodeCacheRequest) void loadGaodeCache()
   mapTouched = true
   if (layer === 'overview' && basemap.value === 'overview') fitWorldOverview()
   else setBasemap(layer)
+  rememberView()
   const map = activeOfflineMap.value
   if (!map) return
   if (!offlineMapContainsPoint(map, camera.value)) centerOfflineMap()
@@ -398,11 +569,42 @@ function showPlanningMap() {
 
 function updateNetworkAvailability() {
   networkAvailable.value = navigator.onLine
-  if (networkAvailable.value) return
+  if (networkAvailable.value) {
+    onlineGeneration.value++
+    failedImages.clear()
+    failedTiles.value.clear()
+    return
+  }
   showPlanningMap()
-  if (basemap.value === 'street' || basemap.value === 'satellite') {
+  if (basemap.value === 'satellite' || (basemap.value === 'street' && typeof indexedDB === 'undefined')) {
     if (offlineMap.value) centerOfflineMap()
     else setBasemap('overview')
+  }
+}
+
+async function loadGaodeCache() {
+  const controller = new AbortController()
+  gaodeCacheRequest = controller
+  const timeout = window.setTimeout(() => controller.abort(), 5000)
+  try {
+    const response = await fetch(`${gaodeCacheBase}/manifest.json`, { cache: 'no-cache', signal: controller.signal })
+    if (!response.ok) return
+    const cache = await response.json()
+    if (controller.signal.aborted || cache?.version !== 1 || !isMapCoordinate(cache.center) || !Array.isArray(cache.tiles)) return
+    const tiles = new Set<string>(cache.tiles.filter(
+      (key: unknown): key is string => typeof key === 'string' && /^\d{1,2}\/\d{1,6}\/\d{1,6}$/.test(key),
+    ))
+    if (!tiles.size) return
+    const revision = typeof cache.revision === 'string' && /^[a-zA-Z0-9-]{1,48}$/.test(cache.revision)
+      ? cache.revision : ''
+    gaodeCache.value = { center: cache.center, tiles, revision }
+    if (basemap.value === 'gaode' && !mapTouched && !isMapCoordinate(props.center)) resetView()
+  } catch {
+    // An installation without the optional regional cache can use online tiles.
+  } finally {
+    window.clearTimeout(timeout)
+    loadingGaodeCache.value = false
+    if (!controller.signal.aborted && !networkAvailable.value && !gaodeCache.value) updateNetworkAvailability()
   }
 }
 
@@ -420,7 +622,7 @@ async function loadOfflineMap() {
     const map = parseOfflineMap(await response.json())
     if (!map || controller.signal.aborted) return
     offlineMap.value = map
-    if (!mapTouched) {
+    if (!mapTouched && !usesImageTiles.value) {
       setBasemap('offline')
       const center = props.center
       if (isMapCoordinate(center)
@@ -439,7 +641,7 @@ function drawSatellite() {
   const canvas = backdrop.value
   const image = satelliteImage
   const { width, height } = dimensions.value
-  if (basemap.value !== 'overview' || !canvas || !image || !image.naturalWidth || !width || !height) return
+  if ((basemap.value !== 'overview' && !usesImageTiles.value) || !canvas || !image || !image.naturalWidth || !width || !height) return
   const ratio = Math.min(2, window.devicePixelRatio || 1)
   const pixelWidth = Math.max(1, Math.round(width * ratio))
   const pixelHeight = Math.max(1, Math.round(height * ratio))
@@ -452,7 +654,12 @@ function drawSatellite() {
   context.setTransform(ratio, 0, 0, ratio, 0, 0)
   context.clearRect(0, 0, width, height)
 
-  const { left, right, top, bottom } = visibleBounds.value
+  const bounds = visibleBounds.value
+  const wgsCenter = projectWgs84(unprojectMapCoordinate(camera.value))
+  const offsetX = nearestWorldX(wgsCenter.x, camera.value.x) - camera.value.x
+  const offsetY = wgsCenter.y - camera.value.y
+  const left = bounds.left + offsetX, right = bounds.right + offsetX
+  const top = bounds.top + offsetY, bottom = bounds.bottom + offsetY
   const north = Math.max(0, top)
   const south = Math.min(1, bottom)
   if (north >= south) return
@@ -469,16 +676,41 @@ function drawSatellite() {
 }
 
 watch([visibleBounds, basemap, showingSatellite], drawSatellite, { flush: 'post' })
-watch(visibleTiles, next => {
+watch(visibleTiles, (next, previous) => {
+  // Allow another attempt when revisiting an area after a temporary outage.
+  const cutoff = Date.now() - 60000
+  for (const [url, time] of failedImages) if (time < cutoff) failedImages.delete(url)
+  if (usesImageTiles.value && next[0]?.zoom !== previous[0]?.zoom) {
+    previousZoom.value = previous.filter(t => decodedImages.has(t.url))
+  }
   const current = new Set(next.map(tile => tile.key))
   for (const key of failedTiles.value) if (!current.has(key)) failedTiles.value.delete(key)
   for (const key of loadedTiles.value) if (!current.has(key)) loadedTiles.value.delete(key)
+})
+const imageDeadlines = new Map<string, number>()
+watch(() => imagery.value.tiles, tiles => {
+  const current = new Set(tiles.map(tile => tile.url))
+  for (const url of decodedImages) if (!current.has(url)) decodedImages.delete(url)
+  for (const [url, timer] of imageDeadlines) {
+    if (current.has(url) && !decodedImages.has(url)) continue
+    window.clearTimeout(timer)
+    imageDeadlines.delete(url)
+  }
+  for (const url of current) {
+    if (!decodedImages.has(url) && !imageDeadlines.has(url)) {
+      imageDeadlines.set(url, window.setTimeout(() => imageFailed(url), 6000))
+    }
+  }
 })
 watch(() => [props.center?.lat, props.center?.lon], () => {
   if (loadingOfflineMap.value) centerChangedDuringLoad = true
   if (isMapCoordinate(props.center)) {
     showPlanningMap()
-    resetView()
+    // An explicit point selection requests a pan, not a reset to the initial zoom.
+    const zoom = !mapTouched && !activeOfflineMap.value && basemap.value !== 'overview' && camera.value.zoom < 10
+      ? 14 : camera.value.zoom
+    setCamera(projectMapCoordinate(props.center), zoom)
+    cursor.value = null
   }
 })
 watch(() => props.tool, next => {
@@ -503,8 +735,10 @@ onMounted(() => {
     mapTouched = true
     setBasemap('satellite')
     setCamera(projectMapCoordinate({ lat: 29.5346, lon: 106.6065 }), 17)
-  }
+  } else if (props.liveSatellite) restoreView()
+  void loadTileIndex()
   void loadOfflineMap()
+  if (props.liveSatellite) void loadGaodeCache()
   if (surface.value && typeof ResizeObserver !== 'undefined') {
     observer = new ResizeObserver(measure)
     observer.observe(surface.value)
@@ -522,6 +756,8 @@ onBeforeUnmount(() => {
   window.removeEventListener('online', updateNetworkAvailability)
   window.removeEventListener('offline', updateNetworkAvailability)
   manifestRequest?.abort()
+  gaodeCacheRequest?.abort()
+  for (const timer of imageDeadlines.values()) window.clearTimeout(timer)
   observer?.disconnect()
   if (satelliteImage) {
     satelliteImage.onload = null
@@ -549,20 +785,26 @@ defineExpose({ fitFeatures, resetView, showPlanningMap })
     @keydown.self="onKeyDown"
   >
     <div class="map-mode" @pointerdown.stop @wheel.stop>
-      <select :value="showingSatellite ? 'satellite' : basemap" aria-label="地图底图" @change="selectBasemap">
-        <option value="satellite" :disabled="!networkAvailable">卫星实景（在线）</option>
+      <select :value="showingSatellite ? 'amap-view' : basemap" aria-label="地图底图" @change="selectBasemap">
+        <option value="satellite" :disabled="!networkAvailable">Esri 卫星图</option>
+        <option value="amap-view" :disabled="!networkAvailable">高德实景浏览</option>
+        <option value="sentinel">Sentinel-2 卫星图</option>
+        <option value="gaode" title="高德卫星底图（可叠加航点/遥测）">高德卫星图</option>
         <option value="overview">全球卫星概览</option>
         <option v-if="offlineMap" value="offline">
           {{ offlineMap.name }}（离线）
         </option>
-        <option value="street">在线街道底图</option>
+        <option value="street">街道底图</option>
       </select>
       <span
         role="status"
         :title="!showingSatellite && basemap === 'offline' && offlineMap ? `${offlineMap.name} · Z${offlineMap.minZoom}–Z${offlineMap.maxZoom}` : undefined"
       >{{ mapStatus }}</span>
+      <MapCachePanel v-if="cacheLayer" :layer="cacheLayer" :view="{ ...camera, ...dimensions }"
+        :latitude="centerLatitude" :bundled="gaodeCache?.tiles" :failed="unavailableTiles"
+        @zoom="zoomBy($event - camera.zoom)" />
       <button v-if="showingSatellite" type="button" class="map-planning-open" @click="showPlanningMap">
-        切换规划地图
+        规划地图
       </button>
       <button v-else-if="showOfflineReturn" type="button" class="map-offline-return" @click="centerOfflineMap">
         返回离线地图
@@ -581,13 +823,18 @@ defineExpose({ fitFeatures, resetView, showPlanningMap })
       allowfullscreen
     />
     <template v-else>
-      <canvas v-show="basemap === 'overview'" ref="backdrop" class="map-layer" aria-hidden="true" />
-      <div v-if="basemap !== 'overview'" class="map-layer" aria-hidden="true">
+      <canvas v-show="basemap === 'overview' || usesImageTiles" ref="backdrop" class="map-layer" aria-hidden="true" />
+      <div v-if="usesImageTiles" class="map-layer imagery-layer" aria-hidden="true">
+        <img v-for="tile in imagery.tiles" :key="tile.key + tile.url" v-map-tile="tile.url"
+          :style="{left:`${tile.left}px`,top:`${tile.top}px`,width:`${tile.size}px`,height:`${tile.size}px`}" alt="" draggable="false" decoding="async" class="map-tile" :class="{ 'tile-awaiting-decode': !decodedImages.has(tile.url) }"
+          @load="imageryLoaded(tile.url,$event)" @error="imageFailed(tile.url)" />
+      </div>
+      <div v-if="basemap !== 'overview' && !usesImageTiles" class="map-layer" aria-hidden="true">
         <img
           v-for="tile in visibleTiles"
           v-show="!failedTiles.has(tile.key)"
-          :key="tile.key"
-          :src="tile.url"
+          :key="tile.key + '/' + onlineGeneration"
+          v-map-tile="tile.url"
           :style="{ left: `${tile.left}px`, top: `${tile.top}px`, width: `${tile.size}px`, height: `${tile.size}px` }"
           alt=""
           draggable="false"
@@ -647,12 +894,14 @@ defineExpose({ fitFeatures, resetView, showPlanningMap })
         <span class="map-scale" :style="{ width: `${scale.width}px` }">{{ scale.label }}</span>
       </div>
       <div v-if="satellite === 'ready' || basemap !== 'overview'" class="map-attribution" @pointerdown.stop>
-        <template v-if="basemap === 'street'">
+        <template v-if="basemap === 'satellite'">Esri · World Imagery</template>
+        <template v-else-if="basemap === 'street'">
           <a v-if="isOsm" href="https://www.openstreetmap.org/copyright" target="_blank" rel="noopener noreferrer">© OpenStreetMap contributors</a>
           <span v-else>{{ xyzAttribution || '街道瓦片' }}</span>
         </template>
-        <span v-if="basemap === 'satellite'">© Esri, Maxar, Earthstar Geographics, GIS User Community</span>
         <span v-if="basemap === 'offline' && offlineMap">{{ offlineMap.attribution }}</span>
+        <span v-if="basemap === 'sentinel'">Sentinel-2 cloudless © EOX · Contains modified Copernicus Sentinel data 2024</span>
+        <span v-if="basemap === 'gaode'">高德地图卫星影像 © 高德</span>
         <span v-if="basemap === 'overview' && satellite === 'ready'">NASA Earth Observatory</span>
       </div>
 
@@ -662,6 +911,7 @@ defineExpose({ fitFeatures, resetView, showPlanningMap })
 
 <style scoped>
 .ground-map {
+  container-type: inline-size;
   position: relative;
   isolation: isolate;
   width: 100%;
@@ -681,11 +931,12 @@ defineExpose({ fitFeatures, resetView, showPlanningMap })
 
 .ground-map.placing { cursor: crosshair; }
 .ground-map.dragging { cursor: grabbing; }
-.ground-map:focus-visible { outline: 2px solid #98e8df; outline-offset: -2px; }
+.ground-map:focus-visible { outline: 2px solid #97b9ff; outline-offset: -2px; }
 .ground-map.satellite-view { display: grid; grid-template-rows: auto minmax(0, 1fr); touch-action: auto; cursor: default; }
 .satellite-frame { display: block; width: 100%; height: 100%; min-height: 0; border: 0; background: #16242b; }
 .map-layer { position: absolute; inset: 0; width: 100%; height: 100%; pointer-events: none; }
 .map-tile { position: absolute; max-width: none; }
+.tile-awaiting-decode { visibility: hidden; }
 .map-lines polyline, .map-lines polygon { fill: none; stroke-width: 3; stroke-linejoin: round; stroke-linecap: round; }
 .map-lines [data-kind='route'] { stroke: #6de6ed; }
 .map-lines [data-kind='track'] { stroke: #acd0ff; stroke-dasharray: 4 6; }
@@ -716,7 +967,8 @@ defineExpose({ fitFeatures, resetView, showPlanningMap })
 }
 
 .map-marker:focus-visible, .map-marker:hover { z-index: 2; outline: 2px solid #fff; }
-.map-marker.is-selected { z-index: 1; outline: 2px solid #fff; outline-offset: 3px; }
+.map-marker.is-selected { z-index: 2; outline: 2px solid #fff; outline-offset: 2px; background: #194fe0; box-shadow: 0 0 0 6px #10359477; }
+.map-marker.is-selected .marker-label { background: #194fe0; color: #fff; font-weight: 700; }
 .map-marker[data-kind='fence'] { color: #ffda84; }
 .map-marker[data-kind='rally'] { color: #b9eea0; }
 .map-marker[data-kind='roi'] { color: #ffb9d9; }
@@ -735,13 +987,14 @@ defineExpose({ fitFeatures, resetView, showPlanningMap })
   gap: 9px;
   padding: 5px 8px;
   border-radius: 5px;
-  color: #e8f5f3;
-  background: #0b1825ed;
+  color: #edf0f2;
+  background: #252a2ff7;
   font-size: 11px;
   line-height: 1.35;
   cursor: default;
 }
 
+.map-mode, .map-controls button, .map-coordinates, .map-attribution { box-shadow: 0 2px 10px #16203826; }
 .map-mode { top: 12px; left: 12px; z-index: 3; max-width: calc(100% - 68px); flex-wrap: wrap; }
 .satellite-view .map-mode {
   position: relative;
@@ -750,44 +1003,46 @@ defineExpose({ fitFeatures, resetView, showPlanningMap })
   min-height: 32px;
   padding: 5px 12px;
   border-radius: 0;
-  border-bottom: 1px solid #40515d;
+  border-bottom: 1px solid #41474d;
 }
 .map-mode select {
-  max-width: 100%;
-  border: 1px solid #66838e80;
+  max-width: min(100%, 14em);
+  border: 1px solid #41474d;
   border-radius: 4px;
-  padding: 2px 4px;
+  padding: 4px 6px;
   color: inherit;
-  background: #0b1825;
+  background: #1b1f23;
   font: inherit;
 }
 .map-offline-return,
 .map-planning-open {
   padding: 2px 7px;
-  border: 1px solid #66838e;
+  border: 1px solid #41474d;
   border-radius: 4px;
-  color: #edf5f9;
-  background: #182a38;
+  color: #f2cd78;
+  background: #453d2c;
   font: inherit;
   cursor: pointer;
 }
-.map-offline-return { border-color: #edc878; color: #ffe5a8; background: #392c18; }
+.map-offline-return { border-color: #8c7044; color: #f4c374; background: #423425; }
 .map-offline-return:focus-visible, .map-planning-open:focus-visible {
-  outline: 2px solid #ffe5a8;
+  outline: 2px solid #f2cd78;
   outline-offset: 2px;
 }
-.map-tool { color: #9ce8d8; }
+.map-tool { color: #f2cd78; }
 .map-controls { position: absolute; top: 12px; right: 12px; display: grid; gap: 4px; }
-.map-controls button { width: 35px; height: 35px; border: 1px solid #66838e80; border-radius: 6px; color: #eef7f8; background: #0b1825ed; }
-.map-controls button:hover:not(:disabled), .map-controls button[aria-pressed='true'] { color: #a0e9dc; border-color: #a0e9dc; }
-.map-controls button:focus-visible { outline: 2px solid #a0e9dc; outline-offset: 2px; }
-.map-controls button:disabled { opacity: 0.5; cursor: default; }
+.map-controls button { width: 35px; height: 35px; border: 1px solid #41474d; border-radius: 6px; color: #f2cd78; background: #252a2ff7; }
+.map-controls button:hover:not(:disabled), .map-controls button[aria-pressed='true'] { color: #f2cd78; border-color: #f2cd78; background: #453d2c; }
+.map-controls button:focus-visible { outline: 2px solid #f2cd78; outline-offset: 2px; }
+.map-controls button:disabled { color: #748197; background: #1b1f23; cursor: default; }
 .map-coordinates { bottom: 12px; left: 12px; font-variant-numeric: tabular-nums; }
 .map-attribution { right: 12px; bottom: 12px; flex-wrap: wrap; justify-content: end; text-align: right; }
 .map-attribution a { color: inherit; }
-.map-scale { display: grid; place-items: center; min-width: 28px; border: 1px solid #d7eaed; border-top: 0; white-space: nowrap; }
+.map-scale { display: grid; place-items: center; min-width: 28px; border: 1px solid #d8dfe5; border-top: 0; white-space: nowrap; }
 
 @container (max-width: 660px) {
+  .map-mode { left: 8px; top: 8px; padding: 4px; gap: 5px; max-width: calc(100% - 62px); }
+  .map-mode select { max-width: 104px; }
   .map-coordinates { bottom: 36px; }
   .map-attribution { bottom: 8px; }
 }

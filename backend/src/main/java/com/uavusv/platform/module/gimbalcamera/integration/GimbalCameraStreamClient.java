@@ -37,7 +37,9 @@ public class GimbalCameraStreamClient implements WebSocket.Listener {
     });
     private final AtomicBoolean connecting = new AtomicBoolean();
     private final StringBuilder message = new StringBuilder();
-    private volatile WebSocket socket;
+    private static final long FRAME_TIMEOUT_NANOS = TimeUnit.SECONDS.toNanos(5);
+    private WebSocket socket;
+    private long lastFrameNanos;
     private volatile boolean stopping;
 
     public GimbalCameraStreamClient(ObjectMapper mapper, GimbalCameraFrameService frames,
@@ -47,31 +49,53 @@ public class GimbalCameraStreamClient implements WebSocket.Listener {
         this.endpoint = URI.create(endpoint);
     }
 
-    @PostConstruct public void start() { executor.schedule(this::connect, 0, TimeUnit.SECONDS); }
+    @PostConstruct public void start() { executor.scheduleWithFixedDelay(this::connect, 0, 2, TimeUnit.SECONDS); }
 
-    private void connect() {
-        if (stopping || socket != null || !connecting.compareAndSet(false, true)) return;
+    private synchronized void connect() {
+        if (stopping || connecting.get()) return;
+        if (socket != null) {
+            if (System.nanoTime() - lastFrameNanos < FRAME_TIMEOUT_NANOS) return;
+            log.warn("Gimbal video stream stalled; reconnecting to {}", endpoint);
+            WebSocket stalled = socket;
+            socket = null;
+            message.setLength(0);
+            stalled.abort();
+        }
+        if (!connecting.compareAndSet(false, true)) return;
         client.newWebSocketBuilder().connectTimeout(Duration.ofSeconds(3)).buildAsync(endpoint, this)
                 .whenComplete((ws, error) -> {
                     connecting.set(false);
                     if (error != null && !stopping) {
                         log.warn("Gimbal video gateway connection failed: {}", error.getClass().getSimpleName());
-                        executor.schedule(this::connect, 3, TimeUnit.SECONDS);
+
                     }
                 });
     }
 
-    @Override public void onOpen(WebSocket webSocket) {
+    @Override public synchronized void onOpen(WebSocket webSocket) {
+        if (stopping) {
+            webSocket.abort();
+            return;
+        }
         socket = webSocket;
+        message.setLength(0);
+        lastFrameNanos = System.nanoTime();
         log.info("Connected to gimbal video gateway {}", endpoint);
         webSocket.request(1);
     }
 
-    @Override public CompletionStage<?> onText(WebSocket webSocket, CharSequence data, boolean last) {
+    @Override public synchronized CompletionStage<?> onText(WebSocket webSocket, CharSequence data, boolean last) {
+        if (socket != webSocket) return CompletableFuture.completedFuture(null);
+        if (message.length() + data.length() > 4 * 1024 * 1024) {
+            disconnect(webSocket);
+            webSocket.abort();
+            return CompletableFuture.completedFuture(null);
+        }
         message.append(data);
         if (last) {
             try {
                 if (frames.accept(mapper.readTree(message.toString()))) {
+                    lastFrameNanos = System.nanoTime();
                     log.debug("Received gimbal JPEG frame {}x{}", frames.width(), frames.height());
                 }
             } catch (Exception ignored) {
@@ -85,18 +109,19 @@ public class GimbalCameraStreamClient implements WebSocket.Listener {
     }
 
     @Override public CompletionStage<?> onClose(WebSocket webSocket, int statusCode, String reason) {
-        disconnect();
+        disconnect(webSocket);
         return CompletableFuture.completedFuture(null);
     }
 
-    @Override public void onError(WebSocket webSocket, Throwable error) { disconnect(); }
+    @Override public void onError(WebSocket webSocket, Throwable error) { disconnect(webSocket); }
 
-    private void disconnect() {
+    private synchronized void disconnect(WebSocket webSocket) {
+        if (socket != webSocket) return;
         socket = null;
-        if (!stopping) executor.schedule(this::connect, 3, TimeUnit.SECONDS);
+        message.setLength(0);
     }
 
-    @PreDestroy public void stop() {
+    @PreDestroy public synchronized void stop() {
         stopping = true;
         WebSocket current = socket;
         socket = null;

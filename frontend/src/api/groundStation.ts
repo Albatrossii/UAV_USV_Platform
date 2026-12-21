@@ -4,10 +4,12 @@ import type { ApiResponse } from '@/types/api'
 
 export interface GroundDevice {
   deviceCode: string
+  displayName?: string
   type: 'UAV' | 'USV'
   systemId: number
   componentId: number
   online: boolean
+  heartbeatAgeMs?: number | null
   leaseOwned: boolean
   armed?: boolean
   customMode?: number
@@ -25,6 +27,8 @@ export interface GroundDevice {
   positionAgeMs?: number | null
   supportedCommands: string[]
   missionReadEnabled?: boolean
+  missionUploadEnabled?: boolean
+  missionExecutionEnabled?: boolean
   videoUrl: string
   trajectory: [number, number][]
 }

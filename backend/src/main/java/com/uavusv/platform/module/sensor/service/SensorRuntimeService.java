@@ -22,6 +22,8 @@ import java.util.Optional;
 
 @Service
 public class SensorRuntimeService {
+    @org.springframework.beans.factory.annotation.Autowired(required = false)
+    private San60LiveService liveSan60;
 
     private static final long FRESH_RADAR_MILLIS = 30_000;
     private static final Logger log = LoggerFactory.getLogger(SensorRuntimeService.class);
@@ -150,6 +152,7 @@ public class SensorRuntimeService {
                 List.copyOf(powers)
         );
         spectra.put(cacheKey, state);
+        if (liveSan60 != null) liveSan60.observe(frame, data);
         Long spatialSequence = optionalLong(data, "sequence");
         if (spatialSequence == null) {
             spatialSequence = optionalLong(frame, "sequence");

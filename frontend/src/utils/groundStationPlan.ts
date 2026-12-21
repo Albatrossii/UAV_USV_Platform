@@ -1,3 +1,13 @@
+import { maxMercatorLatitude } from '@/components/groundstation/mapProjection'
+
+// Bounds for editable planning fields. Vehicle-specific limits apply only at dispatch.
+export const PLAN_LIMITS = {
+  maxLatitude: maxMercatorLatitude,
+  minSpeedMps: 0.1, maxSpeedMps: 150,
+  minDefaultAltitudeM: 0, maxDefaultAltitudeM: 3000,
+  minAltitudeM: -1000, maxAltitudeM: 30000,
+} as const
+
 export interface PlanCoordinate {
   lat: number
   lon: number
@@ -234,9 +244,13 @@ function readQgcPlan(value: unknown): GroundPlan {
       kind, qgcParameters: readQgcParameters(params.slice(0, 4), label),
     }
   })
+  const defaults = createGroundPlan()
+  const firstAltitude = items.find(item => item.kind !== 'roi')?.altitudeM ?? defaults.altitudeM
   return readLocalPlan({
-    ...createGroundPlan(), name: '导入 QGC 规划', items,
-    altitudeM: items.find((item) => item.kind !== 'roi')?.altitudeM ?? 50,
+    ...defaults, name: '导入 QGC 规划', items,
+    // QGC stores point altitudes only. Never clamp a point to the new-point default range.
+    altitudeM: firstAltitude >= PLAN_LIMITS.minDefaultAltitudeM && firstAltitude <= PLAN_LIMITS.maxDefaultAltitudeM
+      ? firstAltitude : defaults.altitudeM,
     speedMps: qgcPlanningSpeed(qgcSource),
     fence: readQgcFence(root.geoFence), rally: readQgcRally(root.rallyPoints), qgcSource,
   })
@@ -283,6 +297,26 @@ export function parseGroundPlan(source: string): GroundPlan {
     throw new Error('无法识别规划文件格式或版本。')
   }
   return readLocalPlan(envelope.plan)
+}
+
+// Apply editor limits only to incoming files. Existing local snapshots must remain readable.
+export function parseGroundPlanImport(source: string): GroundPlan {
+  const plan = parseGroundPlan(source)
+  const limits = PLAN_LIMITS
+  // A draft may omit takeoff, but its route cannot contain a second launch.
+  const route = plan.items.filter(point => point.kind !== 'roi')
+  if (route.some((point, index) => index > 0 && point.kind === 'takeoff')) {
+    throw new Error('起飞点只能设置一次，并且必须位于第一个航点之前。')
+  }
+  number(plan.speedMps, '巡航速度 (m/s)', limits.minSpeedMps, limits.maxSpeedMps)
+  number(plan.altitudeM, '默认高度 (m)', limits.minDefaultAltitudeM, limits.maxDefaultAltitudeM)
+  for (const [label, points] of [['任务项', plan.items], ['围栏顶点', plan.fence], ['集结点', plan.rally]] as const) {
+    points.forEach((point, i) => {
+      number(point.lat, `${label} ${i + 1} 的地图纬度`, -limits.maxLatitude, limits.maxLatitude)
+      number(point.altitudeM, `${label} ${i + 1} 的高度 (m)`, limits.minAltitudeM, limits.maxAltitudeM)
+    })
+  }
+  return plan
 }
 
 export function serializeGroundPlan(plan: GroundPlan): string {

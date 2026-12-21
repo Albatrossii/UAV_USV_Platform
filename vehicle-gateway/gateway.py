@@ -1,4 +1,4 @@
-"""MAVLink UDP adapter. Device traffic requires a permitted command or plan read.
+"""MAVLink UDP adapter. Device traffic requires explicit telemetry or command opt-in.
 
 HTTP is private to Spring Boot (shared token). Configuration, identity mapping,
 and command allowlists are operator-owned. Start with commands=[] for telemetry.
@@ -17,8 +17,8 @@ from collections import deque
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 from pymavlink.dialects.v20 import ardupilotmega as mav
-
-from mission_read import MISSION_TYPES, READ_RESPONSES, MissionRead, MissionReadError, is_mavlink2
+from flight_controller import FlightController, FcuError
+from mission_read import MissionRead, MissionReadError, MISSION_TYPES, READ_RESPONSES, is_mavlink2
 
 
 class Gateway:
@@ -33,15 +33,19 @@ class Gateway:
         self.stop = threading.Event()
         self.commands = {}
         self.devices = {}
+        self.identity_codes = {}
+        self.peer_codes = {}
         self.parsers = {}
         self.sock = None
         self.last_error = None
+        self.next_gcs_heartbeat = 0
         self.sender = mav.MAVLink(None, srcSystem=config.get('sourceSystem', 254),
                                   srcComponent=config.get('sourceComponent', 190))
         for item in config['devices']:
             key = (item['systemId'], item.get('componentId', 1))
             code = item['deviceCode']
-            if key in self.devices or any(d['config']['deviceCode'] == code for d in self.devices.values()):
+            peer = (item['peerHost'], item['peerPort'])
+            if code in self.devices or peer in self.peer_codes:
                 raise ValueError('Duplicate device identity')
             if not (1 <= key[0] <= 255 and 1 <= key[1] <= 255) or key[0] == self.sender.srcSystem:
                 raise ValueError('Invalid or conflicting MAVLink identity')
@@ -50,17 +54,28 @@ class Gateway:
             socket.inet_aton(item['peerHost'])  # fixed IPv4 peer; never learn control targets from packets
             if not 1024 <= item['peerPort'] <= 65535:
                 raise ValueError('Invalid peer port')
-            self.devices[key] = {'config': item, 'heartbeat': None, 'missionHeartbeat': None, 'seen': {}, 'values': {},
-                                 'trajectory': deque(maxlen=500), 'lastTrack': 0}
+            self.devices[code] = {'config': item, 'heartbeat': None, 'missionHeartbeat': None, 'seen': {}, 'values': {},
+                                  'trajectory': deque(maxlen=500), 'lastTrack': 0}
+            self.identity_codes.setdefault(key, []).append(code)
+            self.peer_codes[peer] = code
 
-    def ingest(self, message, now=None, *, peer=None):
+        self.fcu = FlightController(self)
+
+    def ingest(self, message, now=None, device_code=None, *, peer=None):
         now = self.clock() if now is None else now
         key = (message.get_srcSystem(), message.get_srcComponent())
         with self.lock:
-            d = self.devices.get(key)
-            if not d:
+            if device_code is None and peer is not None:
+                device_code = self.peer_codes.get(peer)
+            if device_code is None:
+                matches = self.identity_codes.get(key, [])
+                device_code = matches[0] if len(matches) == 1 else None
+            d = self.devices.get(device_code)
+            if not d or key != (d['config']['systemId'], d['config'].get('componentId', 1)):
                 return
             kind = message.get_type()
+            if peer == self._configured_peer(d):
+                self.fcu.offer(device_code, message)
             if kind in READ_RESPONSES:
                 if self.active_mission_read is not None:
                     self.active_mission_read.offer(message, peer)
@@ -128,11 +143,13 @@ class Gateway:
                             v[field] = None
                 v['positionValid'] = bool(online and age('GLOBAL_POSITION_INT') is not None
                                           and age('GLOBAL_POSITION_INT') <= 5000 and v.get('positionValid'))
-                devices.append(dict(v, deviceCode=c['deviceCode'], type=c['type'], systemId=c['systemId'],
+                devices.append(dict(v, deviceCode=c['deviceCode'], displayName=c.get('displayName',c['deviceCode']), type=c['type'], systemId=c['systemId'],
                                     componentId=c.get('componentId',1), online=online,
                                     heartbeatAgeMs=age('HEARTBEAT'), positionAgeMs=age('GLOBAL_POSITION_INT'),
                                     supportedCommands=c.get('commands',[]) if online and self.control_enabled() and self.control_compatible(d) else [],
                                     missionReadEnabled=self._mission_read_opted_in(d) and self._mission_peer_available(d, now),
+                                    missionUploadEnabled=self.can_write(d, 'missionUploadEnabled'),
+                                    missionExecutionEnabled=self.can_write(d, 'missionExecutionEnabled'),
                                     videoUrl=c.get('videoUrl',''), trajectory=list(d['trajectory'])))
                 for field, value in list(devices[-1].items()):
                     if isinstance(value, float) and not math.isfinite(value):
@@ -144,7 +161,8 @@ class Gateway:
                     'controlEnabled': self.control_enabled(), 'protocol':'MAVLink / ardupilotmega',
                     'udpPort':self.config['udpPort'], 'devices':devices,
                     'commands':[{k:v for k,v in c.items() if not k.startswith('_')} for c in self.commands.values()],
-                    'detail':self.last_error or '等待已配置设备的心跳与遥测'}
+                    'detail':self.last_error or ('已接入 %d 台设备的实时遥测' % sum(d['online'] for d in devices)
+                                                if any(d['online'] for d in devices) else '等待已配置设备的心跳与遥测')}
 
     @staticmethod
     def control_enabled():
@@ -180,7 +198,8 @@ class Gateway:
             device = self.devices[identity]
             if not self._mission_peer_available(device, self.clock()):
                 raise MissionReadError(409, '配置的设备端点没有新鲜的 MAVLink 2 心跳。')
-            if self.active_mission_read is not None:
+            if self.active_mission_read is not None or self.fcu.transfers or any(
+                    job.get("status") == "RUNNING" for job in self.fcu.jobs.values()):
                 raise MissionReadError(409, '正在读取设备计划，请稍后再试。')
             cooldown_key = (identity, mission_type)
             if time.monotonic() < self.mission_cooldowns.get(cooldown_key, 0):
@@ -188,7 +207,9 @@ class Gateway:
 
             peer = self._configured_peer(device)
             active_socket = self.sock
-            download = MissionRead(self.mission_condition, self.sender, identity, peer, mission_type)
+            config = device['config']
+            source = config['systemId'], config.get('componentId', 1)
+            download = MissionRead(self.mission_condition, self.sender, source, peer, mission_type)
 
             def send(packet):
                 if (self.sock is not active_socket or self._configured_peer(device) != peer
@@ -211,6 +232,11 @@ class Gateway:
                 # another transfer of the same plan type from the same peer.
                 self.mission_cooldowns[cooldown_key] = time.monotonic() + 2
                 self.active_mission_read = None
+
+    def can_write(self, device, capability):
+        return (self.control_enabled() and self._mission_read_opted_in(device)
+                and self._mission_peer_available(device, self.clock())
+                and device['config'].get(capability) is True)
 
     @staticmethod
     def control_compatible(d):
@@ -272,13 +298,30 @@ class Gateway:
                 row.update(status='UNKNOWN',detail='发送异常，结果未知；未自动重发')
             return {k:v for k,v in row.items() if not k.startswith('_')}
 
+    def send_gcs_heartbeat(self):
+        with self.lock:
+            now=self.clock()
+            if not self.sock or now<self.next_gcs_heartbeat:return
+            self.next_gcs_heartbeat=now+1
+            for device in self.devices.values():
+                config=device['config']
+                if config.get('gcsHeartbeatEnabled') is not True:continue
+                packet=self.sender.heartbeat_encode(mav.MAV_TYPE_GCS,mav.MAV_AUTOPILOT_INVALID,0,0,mav.MAV_STATE_ACTIVE)
+                data=packet.pack(self.sender);self.sender.seq=(self.sender.seq+1)%256
+                try:self.sock.sendto(data,(config['peerHost'],config['peerPort']))
+                except OSError:self.last_error='地面站心跳发送失败'
+
     def receive(self):
         with socket.socket(socket.AF_INET,socket.SOCK_DGRAM) as sock:
+            # An offline Windows UDP peer must not terminate the receiver.
+            if hasattr(socket, 'SIO_UDP_CONNRESET'):
+                sock.ioctl(socket.SIO_UDP_CONNRESET, False)
             sock.bind((self.config.get('udpBind','127.0.0.1'),self.config['udpPort']))
             sock.settimeout(.5)
             self.sock = sock
             try:
                 while not self.stop.is_set():
+                    self.send_gcs_heartbeat()
                     try:
                         data, peer = sock.recvfrom(65535)
                         # Only explicitly configured forwarding hosts may supply telemetry/ACKs.
@@ -289,11 +332,19 @@ class Gateway:
                         parser = self.parsers.setdefault(peer,mav.MAVLink(None))
                         parser.robust_parsing = True
                         for message in parser.parse_buffer(data) or []:
-                            d = self.devices.get((message.get_srcSystem(),message.get_srcComponent()))
-                            if d and d['config']['peerHost'] == peer[0]:
-                                    self.ingest(message, peer=peer)
+                            key = (message.get_srcSystem(), message.get_srcComponent())
+                            code = self.peer_codes.get(peer)
+                            if code is None:
+                                matches = [candidate for candidate in self.identity_codes.get(key, [])
+                                           if self.devices[candidate]['config']['peerHost'] == peer[0]]
+                                code = matches[0] if len(matches) == 1 else None
+                            if code is not None:
+                                self.ingest(message, device_code=code, peer=peer)
                     except socket.timeout:
                         pass
+                    except ConnectionResetError as error:
+                        if getattr(error, 'winerror', None) != 10054:
+                            raise
                     except (ValueError, mav.MAVError):
                         self.last_error = '丢弃无法解析的 MAVLink 数据'
             finally:
@@ -322,26 +373,37 @@ def handler(gateway):
 
         def do_GET(self):
             if self.authorized():
-                self.respond(200,gateway.snapshot()) if self.path=='/status' else self.respond(404,{})
+                if self.path=='/status':self.respond(200,gateway.snapshot())
+                elif self.path.startswith('/fcu/status/'):
+                    try:self.respond(200,gateway.fcu.snapshot(self.path.rsplit('/',1)[-1]))
+                    except FcuError as error:self.respond(error.status,{'detail':str(error)})
+                elif self.path.startswith('/fcu/operations/'):
+                    try:self.respond(200,gateway.fcu.operation(self.path.rsplit('/',1)[-1]))
+                    except FcuError as error:self.respond(error.status,{'detail':str(error)})
+                else:self.respond(404,{})
 
         def do_POST(self):
             if not self.authorized():
                 return
-            if self.path not in ('/commands', '/missions/read'):
+            if self.path not in ('/commands','/missions/read','/fcu/read','/fcu/upload','/fcu/flight-action'):
                 self.respond(404,{})
                 return
             try:
                 size=int(self.headers.get('Content-Length','0'))
-                if not 0<size<=4096:
+                if not 0<size<=(256*1024 if self.path=='/fcu/upload' else 4096):
                     raise ValueError('Invalid body size')
                 request=json.loads(self.rfile.read(size))
-                result = gateway.read_mission(request) if self.path == '/missions/read' else gateway.send_command(request)
+                if self.path=='/commands':result=gateway.send_command(request)
+                elif self.path=='/missions/read':result=gateway.read_mission(request)
+                elif self.path=='/fcu/read':result=gateway.fcu.start_read(request)
+                elif self.path=='/fcu/flight-action':result=gateway.fcu.start_flight_action(request)
+                else:result=gateway.fcu.start_upload(request)
                 self.respond(200,result)
-            except MissionReadError as error:
-                self.respond(error.status, {'detail': str(error)})
+            except (FcuError,MissionReadError) as error:
+                self.respond(error.status,{'detail':str(error)})
             except (ValueError,KeyError,TypeError):
                 detail = '无效的计划读取请求。' if self.path == '/missions/read' else 'Command rejected by adapter policy or parameters'
-                self.respond(400,{'detail':detail})
+                self.respond(400, {'detail': detail})
     return Handler
 
 

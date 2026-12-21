@@ -1,5 +1,6 @@
 // Adapted from the supplied app/ui_app.js and view_state.js. No field computation here.
 import type { San60State } from '@/types/san60'
+import plotlyUrl from 'plotly.js-dist-min/plotly.min.js?url'
 
 export type PlotObject = Record<string, unknown>
 export interface PlotlyApi {
@@ -14,8 +15,8 @@ export function loadPlotly(): Promise<PlotlyApi> {
   if (window.Plotly) return Promise.resolve(window.Plotly)
   if (!loading) loading = new Promise<PlotlyApi>((resolve, reject) => {
     const script = document.createElement('script')
-    script.src = '/api/san60/plotly.min.js'
-    const fail = () => { script.remove(); reject(new Error('绘图库加载失败，请确认 SAN60 服务在线后点击重试')) }
+    script.src = plotlyUrl
+    const fail = () => { script.remove(); reject(new Error('本地三维绘图库加载失败，请刷新页面后重试')) }
     script.onerror = fail
     script.onload = () => window.Plotly ? resolve(window.Plotly) : fail()
     document.head.append(script)
@@ -26,7 +27,8 @@ export function loadPlotly(): Promise<PlotlyApi> {
 const clone = <T>(value: T): T => JSON.parse(JSON.stringify(value))
 export function createView() {
   let camera: Record<string, unknown> = { eye: { x: 1.55, y: 1.65, z: 1.1 }, center: { x: 0, y: 0, z: 0 }, up: { x: 0, y: 0, z: 1 } }
-  let bounds = [[-30, 30], [-30, 30], [-10, 20]]
+  const defaultBounds = () => [[-.5, .5], [-.5, .5], [-.25, .5]]
+  let bounds = defaultBounds()
   let revision = 0
   return {
     capture(event: Record<string, unknown>) {
@@ -47,7 +49,7 @@ export function createView() {
         }
       })
     },
-    fit(points: number[][], minSpan = 0.05, minVertical = minSpan) {
+    fit(points: number[][], minSpan = .05, minVertical = minSpan) {
       const valid = points.filter(point => point.length >= 3 && point.slice(0, 3).every(Number.isFinite))
       if (valid.length) {
         const low = [0, 1, 2].map(i => Math.min(...valid.map(point => point[i]!)))
@@ -57,16 +59,18 @@ export function createView() {
           const center = (low[i]! + high[i]!) / 2
           return [center - length / 2, center + length / 2]
         })
-      } else bounds = [[-30, 30], [-30, 30], [-10, 20]]
+      } else bounds = defaultBounds()
       camera = { eye: { x: 1.55, y: 1.65, z: 1.1 }, center: { x: 0, y: 0, z: 0 }, up: { x: 0, y: 0, z: 1 } }
       revision++
     },
     scene() {
       const lengths = bounds.map(range => range[1]! - range[0]!)
       const longest = Math.max(...lengths)
+      const longestCm = longest * 100
+      const gridStepCm = longestCm <= 100 ? 5 : longestCm <= 300 ? 10 : longestCm <= 1000 ? 50 : longestCm <= 3000 ? 100 : 500
       const axes = Object.fromEntries(['xaxis', 'yaxis', 'zaxis'].map((axis, i) => [axis, {
         title: ['东 E / cm', '北 N / cm', '上 U / cm'][i], range: bounds[i]!.map(value => value * 100),
-        autorange: false, tickformat: '.0f', hoverformat: '.0f', gridcolor: '#25434d',
+        autorange: false, dtick: gridStepCm, tickformat: '.0f', hoverformat: '.1f', gridcolor: '#25434d',
         zerolinecolor: '#3b6971', color: '#9ab8c1', backgroundcolor: '#081e28', showbackground: true,
       }]))
       return { ...axes, camera: clone(camera), aspectmode: 'manual',
@@ -98,7 +102,7 @@ function mesh(points: number[][], size: number, name: string, opacity: number, c
   }
   return { type: 'mesh3d', uid: name, x, y, z, i, j, k, intensity, name, colorscale: thermalScale,
     cmin, cmax, opacity, flatshading: true, showscale: false,
-    hovertemplate: 'E %{x:.0f}, N %{y:.0f}, U %{z:.0f} cm<br>%{intensity:.2f} dBm<extra>' + name + '</extra>' }
+    hovertemplate: 'E %{x:.1f}, N %{y:.1f}, U %{z:.1f} cm<br>%{intensity:.2f} dBm<extra>' + name + '</extra>' }
 }
 
 export function scenePlot(state: San60State, layers: Layers, view: ReturnType<typeof createView>) {
@@ -117,12 +121,12 @@ export function scenePlot(state: San60State, layers: Layers, view: ReturnType<ty
     marker: { size: 3, color: track.map(sample => sample.dbm), colorscale: thermalScale, cmin, cmax, showscale: true,
       colorbar: { title: '接收功率<br>dBm', len: .65, thickness: 12, tickfont: font, titlefont: font } },
     customdata: track.map(sample => [sample.dbm, sample.latitude, sample.longitude, sample.altitude_m, new Date(sample.time * 1000).toLocaleTimeString()]),
-    hovertemplate: '%{customdata[4]}<br>E %{x:.0f}, N %{y:.0f}, U %{z:.0f} cm<br>接收功率 %{customdata[0]:.2f} dBm<br>纬度 %{customdata[1]:.7f}<br>经度 %{customdata[2]:.7f}<br>海拔 %{customdata[3]:.1f} m<extra></extra>' })
+    hovertemplate: '%{customdata[4]}<br>E %{x:.1f}, N %{y:.1f}, U %{z:.1f} cm<br>接收功率 %{customdata[0]:.2f} dBm<br>纬度 %{customdata[1]:.8f}<br>经度 %{customdata[2]:.8f}<br>海拔 %{customdata[3]:.2f} m<extra></extra>' })
   function marker(point: number[], name: string, color: string, symbol: string) {
     traces.push({ type: 'scatter3d', uid: name, mode: 'markers+text', x: [point[0]! * 100], y: [point[1]! * 100], z: [point[2]! * 100], name,
       text: [name], textposition: 'top center', textfont: { color, size: 11 },
       marker: { size: 8, color, symbol, line: { width: 1.5, color: '#fff' } },
-      hovertemplate: name + '<br>E %{x:.0f}, N %{y:.0f}, U %{z:.0f} cm<extra></extra>' })
+      hovertemplate: name + '<br>E %{x:.1f}, N %{y:.1f}, U %{z:.1f} cm<extra></extra>' })
   }
   if (space?.hotspot) marker(space.hotspot.p, '测量热点', '#f2bd63', 'diamond')
   if (space?.source) marker(space.source.p, '模型源位置估计', '#ef80a7', 'diamond')

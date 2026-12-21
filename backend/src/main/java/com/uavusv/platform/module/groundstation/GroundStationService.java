@@ -115,6 +115,10 @@ public class GroundStationService {
             var d=(ObjectNode)device;
             d.put("leaseOwned", owns(d.path("deviceCode").asText(),session));
             d.put("missionReadEnabled", missionReadEnabled && allowsMissionRead(d));
+            if (!result.path("controlEnabled").asBoolean() || !d.path("missionReadEnabled").asBoolean()) {
+                d.put("missionUploadEnabled", false);
+                d.put("missionExecutionEnabled", false);
+            }
             if (!result.path("controlEnabled").asBoolean()) d.set("supportedCommands",mapper.createArrayNode());
         }
         result.set("commands",mapper.valueToTree(jdbc.query("SELECT * FROM ground_station_command ORDER BY requested_at DESC LIMIT 100",

@@ -68,7 +68,7 @@ async function read() {
   busy.value = true
   try {
     const readback = await readGroundMission(deviceCode, requestedType, controller.signal)
-    if (controller.signal.aborted || deviceCode !== props.deviceCode || requestedType !== type.value) return
+    if (controller.signal.aborted || !props.enabled || deviceCode !== props.deviceCode || requestedType !== type.value) return
     if (readback.deviceCode !== deviceCode || readback.type !== requestedType || !Array.isArray(readback.items)) {
       throw new Error('设备回读结果与所选设备或类型不符。')
     }
@@ -99,38 +99,53 @@ function saveReadback() {
 
 <template>
   <section class="readback" aria-labelledby="flight-readback-title">
-    <h2 id="flight-readback-title">飞控任务回读</h2>
-    <div class="readback-actions">
-      <select v-model="type" aria-label="回读类型" :disabled="busy">
-        <option v-for="(name, kind) in kinds" :key="kind" :value="kind">{{ name }}</option>
-      </select>
-      <button type="button" :disabled="!enabled || busy" @click="read">{{ busy ? '正在读取…' : '读取飞控' }}</button>
-    </div>
-    <p v-if="!enabled" class="hint">{{ unavailable }}</p>
+    <header>
+      <h2 id="flight-readback-title">飞控任务回读</h2>
+      <div class="readback-actions">
+        <select v-model="type" aria-label="回读类型" :disabled="busy || !enabled || !deviceCode" :title="enabled ? undefined : unavailable || '请先选择已接入的设备'">
+          <option v-for="(name, kind) in kinds" :key="kind" :value="kind">{{ name }}</option>
+        </select>
+        <button type="button" :disabled="!enabled || !deviceCode || busy" :title="enabled ? undefined : unavailable || '请先选择已接入的设备'" @click="read">{{ busy ? '正在读取…' : '读取飞控' }}</button>
+      </div>
+    </header>
+    <p v-if="!enabled && unavailable" class="hint">{{ unavailable }}</p>
     <p v-if="error" class="error" role="alert">{{ error }}</p>
     <template v-if="result">
-      <p class="hint" role="status">已读取 {{ result.items.length }} 项{{ kinds[result.type] }}。地图仅预览可定位点，详细参数可导出核对。</p>
-      <ul v-if="rows.length" class="readback-list">
-        <li v-for="{ item, point } in rows" :key="item.seq">
-          <button v-if="point" type="button" @click="emit('center', point)">#{{ item.seq + 1 }} {{ commandNames[item.command] || item.command }} <small>{{ point.lat.toFixed(5) }}°, {{ point.lon.toFixed(5) }}°</small></button>
-          <span v-else>#{{ item.seq + 1 }} {{ commandNames[item.command] || `命令 ${item.command}` }} · 帧 {{ item.frame }}</span>
-        </li>
-      </ul>
-      <button type="button" @click="saveReadback">导出回读记录</button>
+      <div class="result-heading">
+        <p role="status">已读取 {{ result.items.length }} 项{{ kinds[result.type] }}</p>
+        <button type="button" title="导出回读记录" @click="saveReadback">导出记录</button>
+      </div>
+      <details v-if="rows.length" open>
+        <summary>回读明细 <span>地图仅预览可定位点</span></summary>
+        <ul class="readback-list">
+          <li v-for="{ item, point } in rows" :key="item.seq">
+            <button v-if="point" type="button" @click="emit('center', point)">#{{ item.seq + 1 }} {{ commandNames[item.command] || item.command }} <small>{{ point.lat.toFixed(5) }}°, {{ point.lon.toFixed(5) }}°</small></button>
+            <span v-else>#{{ item.seq + 1 }} {{ commandNames[item.command] || `命令 ${item.command}` }} · 帧 {{ item.frame }}</span>
+          </li>
+        </ul>
+      </details>
     </template>
   </section>
 </template>
 
 <style scoped>
-.readback { padding: 14px; border-bottom: 1px solid #3a4046; }
-.readback h2 { font-size: 14px; margin: 0 0 10px; }
-.readback-actions { display: flex; align-items: center; gap: 8px; }
-.readback select, .readback button { border: 1px solid #525a62; border-radius: 4px; background: #1b2024; color: #e9edf0; padding: 6px 8px; font: inherit; font-size: 12px; }
+.readback { font-size: 12px; overflow-wrap: anywhere; }
+.readback header, .result-heading { display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 6px; }
+.readback h2 { font-size: 14px; margin: 0; }
+.readback-actions { display: flex; align-items: center; gap: 5px; flex-wrap: wrap; }
+.readback select, .readback button, .readback summary { border: 1px solid #41474d; border-radius: 5px; min-height: 30px; background: #1b1f23; color: #edf0f2; padding: 5px 7px; font: inherit; }
+.readback-actions button:enabled { background: #f2cd78; border-color: #f2cd78; color: #102027; }
+.readback-actions button:enabled:hover { background: #195766; }
+.readback-actions :disabled { color: #b0b8bf; cursor: not-allowed; }
 .readback button:not(:disabled) { cursor: pointer; }
-.readback button:disabled { opacity: .45; }
-.hint, .error { margin: 8px 0; color: #b0b9c1; font-size: 12px; line-height: 1.55; }
-.error { color: #ffae9e; }
+.result-heading { margin: 6px 0; }
+.result-heading p { margin: 0; }
+.readback summary { cursor: pointer; color: #f2cd78; }
+.readback summary span { color: #b0b8bf; font-size: 11px; margin-left: 5px; }
+.readback summary:focus-visible { outline: 2px solid #f2cd78; outline-offset: 1px; }
+.hint, .error { margin: 5px 0 0; color: #b0b8bf; font-size: 12px; line-height: 1.45; }
+.error { color: #ff989e; }
 .readback-list { max-height: 154px; overflow-y: auto; list-style: none; display: grid; gap: 4px; padding: 0; margin: 8px 0; }
-.readback-list button, .readback-list span { width: 100%; display: block; text-align: left; padding: 5px 7px; font-size: 12px; }
-.readback-list small { display: block; margin-top: 3px; color: #aab5bd; }
+.readback-list button, .readback-list span { width: 100%; box-sizing: border-box; display: block; text-align: left; padding: 5px 7px; font-size: 12px; }
+.readback-list small { display: block; margin-top: 3px; color: #b0b8bf; }
 </style>

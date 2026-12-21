@@ -1,9 +1,11 @@
 <script setup lang="ts">
+import { Maximize2, Minimize2 } from '@lucide/vue'
 import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import type { San60State } from '@/types/san60'
+import { localEdition } from '@/portable/edition'
 import { createView, loadPlotly, plotConfig, scenePlot, spectrumPlot, type Layers, type PlotlyApi } from './plot'
 
-const props = defineProps<{ state: San60State | null; layers: Layers }>()
+const props = defineProps<{ state: San60State | null; layers: Layers; label: string; stale: boolean }>()
 const simulated = computed(() => props.state?.mode === 'demo' || props.state?.latest?.source === 'simulation')
 const scene = ref<HTMLElement>(), spectrum = ref<HTMLElement>()
 const error = ref(''), ready = ref(false)
@@ -23,8 +25,8 @@ async function draw() {
   const state = props.state
   try {
     if (!initialFit && state.spatial?.track.length) {
-      // A single first fix must not zoom into a 4 m box while the BAG route spans ~40 m.
-      view.fit(state.spatial.track.map(sample => sample.p), 60, 30); initialFit = true
+      // RTK positioning is visualized at centimetre scale until a larger route is observed.
+      view.fit(state.spatial.track.map(sample => sample.p), 1, .5); initialFit = true
     }
     const sceneKey = JSON.stringify([state.spatial, props.layers, view.scene()])
     const spectrumKey = JSON.stringify([state.latest?.time, state.latest?.sequence, state.band, !!state.latest])
@@ -53,15 +55,26 @@ function fit() {
   const space = props.state?.spatial
   const points = [...(space?.track || []).map(sample => sample.p), ...(space?.cells || []), ...(space?.field || [])]
   if (space?.source) points.push(space.source.p)
-  view.fit(points, Math.max(.05, (space?.voxel_size || 2) * 2))
+  view.fit(points, Math.max(.5, (space?.voxel_size || .1) * 2), Math.max(.25, space?.voxel_size || .1))
   lastScene = ''
 }
 function resetView() { fit(); void draw() }
-async function saveImage() {
+async function saveImage(width = 1920) {
   if (!plotly || !scene.value || !ready.value) throw new Error('三维图尚未就绪')
-  await plotly.downloadImage(scene.value, { format: 'png', filename: 'SAN60_实时空间态势', width: 1800, height: 1100 })
+  await plotly.downloadImage(scene.value, { format: 'png', filename: `SAN60_${props.label}空间态势`, width, height: Math.round(width * 9 / 16) })
 }
-function resize() { if (plotly && ready.value) for (const node of [scene.value, spectrum.value]) if (node) plotly.Plots.resize(node) }
+function resize() {
+  if (!plotly || !ready.value) return
+  for (const node of [scene.value, spectrum.value]) {
+    if (node?.clientWidth && node.clientHeight && node.classList.contains('js-plotly-plot')) {
+      plotly.Plots.resize(node)
+    }
+  }
+}
+const enlarged = ref<'scene' | 'spectrum' | null>(null)
+function closeEnlarged(event: KeyboardEvent) {
+  if (event.key === 'Escape') enlarged.value = null
+}
 function release() { pointerActive = false; interactionUntil = performance.now() + 250; if (pending) void draw() }
 function beginInteraction() { pointerActive = true }
 function wheelInteraction() { interactionUntil = performance.now() + 300 }
@@ -73,7 +86,8 @@ async function initialize() {
 watch(() => [props.state, props.layers], () => { void draw() }, { deep: true })
 watch(() => props.state, state => { if (state && !plotly) void initialize() })
 onMounted(() => {
-  void initialize()
+  window.addEventListener('keydown', closeEnlarged)
+  if (!localEdition) void initialize()
   observer = new ResizeObserver(resize)
   if (scene.value) observer.observe(scene.value)
   if (spectrum.value) observer.observe(spectrum.value)
@@ -81,6 +95,7 @@ onMounted(() => {
   window.addEventListener('uav-usv:viewport-transition-end', resize)
 })
 onBeforeUnmount(() => {
+  window.removeEventListener('keydown', closeEnlarged)
   disposed = true; clearTimeout(timer); observer?.disconnect()
   window.removeEventListener('pointerup', release); window.removeEventListener('pointercancel', release); window.removeEventListener('blur', release)
   window.removeEventListener('uav-usv:viewport-transition-end', resize)
@@ -91,17 +106,122 @@ defineExpose({ resetView, saveImage })
 
 <template>
   <div class="plots">
-    <section class="scene-card">
-      <header><div><h2>三维电磁空间态势 <small>ENU · cm</small></h2><p>{{ simulated ? '合成轨迹与信号 · 仅用于模拟演示' : '实际测量轨迹与功率分布 · 显示分辨率不代表定位精度' }}</p></div><button @click="resetView">重置视角</button></header>
-      <div ref="scene" class="scene" aria-label="三维电磁态势图" @pointerdown="beginInteraction" @wheel.passive="wheelInteraction" />
-      <div v-if="!state?.spatial?.track.length" class="empty">等待有效且时间同步的 GNSS 与频谱数据</div>
-      <div v-if="error" class="plot-error" role="alert">{{ error }} <button @click="initialize">重试绘图</button></div>
-      <footer><span>{{ state?.spatial?.reason || '等待空间测量' }}</span><span>拖动旋转 · 滚轮缩放 · Shift 拖动平移</span></footer>
+    <section class="spectrum-card" :class="{ enlarged: enlarged === 'spectrum' }">
+      <header>
+        <h2>{{ label }}二维频谱</h2>
+        <button :aria-label="enlarged === 'spectrum' ? '还原频谱' : '放大频谱'"
+                @click="enlarged = enlarged === 'spectrum' ? null : 'spectrum'">
+          <Minimize2 v-if="enlarged === 'spectrum'" :size="16" /><Maximize2 v-else :size="16" />
+        </button>
+      </header>
+      <div ref="spectrum" class="spectrum" aria-label="二维频谱图" />
+      <div v-if="!state?.latest" class="empty">{{ localEdition ? '连接平台后可查看频谱' : '暂无频谱数据' }}</div>
+      <footer>
+        <span>{{ state?.latest?.bins?.toLocaleString() ?? '—' }} 个频点</span>
+        <span class="band">目标频段 {{ state?.band?.join('–') ?? '—' }} MHz</span>
+      </footer>
     </section>
-    <section class="spectrum-card"><header><h2>实时二维频谱</h2><span>{{ state?.latest ? `${state.latest.bins} 频点 · ${state.latest.peak_mhz.toFixed(3)} MHz` : '等待信号' }}</span></header><div ref="spectrum" class="spectrum" aria-label="二维频谱图" /></section>
+    <section class="scene-card" :class="{ enlarged: enlarged === 'scene' }">
+      <header>
+        <h2>{{ label }}三维空间分布</h2>
+        <button @click="resetView">重置视角</button>
+        <button :aria-label="enlarged === 'scene' ? '还原三维图' : '放大三维图'"
+                @click="enlarged = enlarged === 'scene' ? null : 'scene'">
+          <Minimize2 v-if="enlarged === 'scene'" :size="16" /><Maximize2 v-else :size="16" />
+        </button>
+      </header>
+      <div ref="scene" class="scene" aria-label="三维电磁态势图" @pointerdown="beginInteraction" @wheel.passive="wheelInteraction" />
+      <div v-if="!state?.spatial?.track.length && !state?.spatial?.cells.length" class="empty">
+        {{ localEdition ? '暂无空间数据' : state?.gnss?.valid && !stale ? '等待定位与频谱时间同步' : '暂无有效定位' }}
+      </div>
+      <footer>
+        <span>{{ stale && state?.latest ? '历史数据' : simulated ? '模拟数据' : state?.spatial?.reason || '轨迹与功率' }}</span>
+        <span>ENU · cm</span>
+      </footer>
+    </section>
+    <div v-if="error" class="plot-error" role="alert">{{ error }} <button @click="initialize">重试绘图</button></div>
   </div>
 </template>
 
 <style scoped>
-.plots{display:grid;grid-template-rows:minmax(400px,1fr) 240px;gap:14px;min-width:0;min-height:0}.scene-card,.spectrum-card{position:relative;min-width:0;overflow:hidden;border:1px solid #234550;border-radius:12px;background:radial-gradient(ellipse at 50% 35%,#102e3b,#071b25 75%)}header{display:flex;align-items:center;justify-content:space-between;gap:12px;padding:16px 20px}h2{margin:0;color:#e0eeee;font-size:15px;font-weight:600}h2 small{margin-left:10px;color:#69d8cd;font:11px Consolas,monospace}p,header>span{margin:6px 0 0;color:#8eacb8;font-size:11px}button{padding:7px 12px;border:1px solid #365c65;border-radius:6px;background:#14323b;color:#cae5e4;cursor:pointer}.scene{height:calc(100% - 114px);min-height:280px}.scene-card footer{display:flex;justify-content:space-between;gap:12px;padding:12px 18px;border-top:1px solid #1c3b45;color:#9ab6bc;font-size:11px}.scene-card footer span:last-child{color:#678b96}.spectrum-card header{padding-bottom:0}.spectrum{height:185px}.empty{position:absolute;left:50%;top:48%;transform:translate(-50%,-50%);color:#8eacb8;font-size:13px;pointer-events:none;white-space:nowrap}.plot-error{position:absolute;inset:80px 12px auto;padding:14px;background:#3b2731;color:#ffbdc9;border:1px solid #895565;border-radius:8px}@media(max-width:900px){.plots{grid-template-rows:480px 240px}.scene-card footer span:last-child{display:none}}
+.plots {
+  display: grid;
+  grid-template-columns: minmax(0, 1.04fr) minmax(0, 1fr);
+  grid-template-rows: clamp(var(--san-plot-min-height, 306px), calc(100dvh - var(--san-reserved-height, 280px)), 800px);
+  gap: 10px;
+  min-width: 0;
+}
+.plots section {
+  display: grid;
+  grid-template-rows: auto minmax(0, 1fr) auto;
+  position: relative;
+  min-width: 0;
+  overflow: hidden;
+  box-shadow: 0 4px 16px #02131640;
+  border: 1px solid #294953;
+  border-radius: 10px;
+  background: #0b2026;
+}
+.plots .enlarged {
+  position: fixed;
+  inset: 2vh 2vw;
+  z-index: 1200;
+  box-shadow: 0 0 0 100vmax #101931b3;
+}
+header, footer { display: flex; align-items: center; gap: 8px; padding: 7px 12px; }
+header { border-bottom: 1px solid #294953; }
+h2 { margin: 0 auto 0 0; color: #e8f7f6; font-size: 15px; font-weight: 600; }
+button {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-height: 30px;
+  border: 1px solid #294953;
+  border-radius: 6px;
+  background: #0e2a31;
+  color: #c8e0e2;
+  font-size: 12px;
+  cursor: pointer;
+  padding: 5px 8px;
+}
+button:hover, button:focus-visible { color: #61dfd1; border-color: #61dfd1; }
+.scene, .spectrum { background: #0b2026; min-height: 0; min-width: 0; width: 100%; height: 100%; }
+footer {
+  justify-content: space-between;
+  flex-wrap: wrap;
+  border-top: 1px solid #294953;
+  color: #90b2b8;
+  font-size: 12px;
+  line-height: 1.5;
+}
+.band { color: #61dfd1; }
+.empty {
+  position: absolute;
+  inset: 50% auto auto 50%;
+  transform: translate(-50%, -50%);
+  background: #0b2026f5;
+  padding: 10px 14px;
+  border-radius: 6px;
+  text-align: center;
+  color: #c8e0e2;
+  font-size: 13px;
+  pointer-events: none;
+}
+.plot-error { grid-column: 1 / -1; align-self: start; color: #ff989e; }
+@container readings (max-width: 690px) {
+  header, footer { padding-inline: 8px; gap: 5px; }
+  h2 { font-size: 13px; }
+  button { padding-inline: 6px; }
+  footer { font-size: 11px; }
+}
+@container readings (max-width: 560px) {
+  .plots { grid-template-columns: minmax(0, 1fr); grid-template-rows: repeat(2, clamp(300px, 44dvh, 460px)); }
+}
+/* Plotly paints transparent graphs with light axes on a dark canvas. */
+.plots :is(.scene, .spectrum):empty {
+  background: linear-gradient(#224ed609 1px, transparent 1px),
+              linear-gradient(90deg, #224ed609 1px, transparent 1px), #0e2a31;
+  background-size: 32px 32px;
+}
+.empty { border: 1px solid #294953; }
 </style>

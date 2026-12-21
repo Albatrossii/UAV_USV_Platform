@@ -8,7 +8,7 @@ const MissionWorkspaceView = () => import('@/views/MissionWorkspaceView.vue')
 const OverviewWorkspaceView = () => import('@/views/OverviewWorkspaceView.vue')
 const RadarSituationView = () => import('@/views/RadarHudView.vue')
 const VisualSensorView = () => import('@/views/OpticalVisionView.vue')
-const SituationalAwarenessView = () => import('@/views/SituationalAwarenessView.vue')
+const SituationalAwarenessView = () => import('@/views/SituationalAwarenessWorkspaceView.vue')
 
 const router = createRouter({
   history: createWebHistory(import.meta.env.BASE_URL),
