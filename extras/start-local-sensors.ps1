@@ -14,11 +14,14 @@ if (!$Python) {
     $probe = 'import sys; print(sys.executable) if (3, 10) <= sys.version_info[:2] <= (3, 12) and sys.maxsize > 2**32 else sys.exit(1)'
     $command = Get-Command python.exe -ErrorAction SilentlyContinue
     if ($command -and $command.Source -notlike '*\Microsoft\WindowsApps\python.exe') {
-        $Python = & $command.Source -c $probe
+        try { $Python = & $command.Source -c $probe 2>$null }
+        catch { $Python = $null }
     }
     if (!$Python -and (Get-Command py.exe -ErrorAction SilentlyContinue)) {
         foreach ($version in '-3.10', '-3.11', '-3.12') {
-            $Python = & py.exe $version -c $probe 2>$null
+            # Windows PowerShell 5.1 can throw when py reports a missing version on stderr.
+            try { $Python = & py.exe $version -c $probe 2>$null }
+            catch { continue }
             if ($Python) { break }
         }
     }
