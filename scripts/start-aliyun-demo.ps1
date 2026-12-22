@@ -4,6 +4,7 @@ param(
   [int]$BackendPort = 0,
   [int]$FrontendPort = 0,
   [switch]$AsrOnly,
+  [switch]$IncludeSan60,
   [switch]$CheckOnly
 )
 
@@ -239,7 +240,7 @@ if ($null -eq $mavenCommand -and ![string]::IsNullOrWhiteSpace($env:USERPROFILE)
       Sort-Object FullName -Descending | Select-Object -First 1 -ExpandProperty FullName
   }
 }
-$devScript = Join-Path $repo 'scripts\dev.mjs'
+$devScript = if ($IncludeSan60) { Join-Path $repo 'scripts\san60-dev.mjs' } else { Join-Path $repo 'scripts\dev.mjs' }
 $localExample = Join-Path $repo 'backend\src\main\resources\application-local.example.yml'
 $viteEntry = Join-Path $repo 'frontend\node_modules\vite\bin\vite.js'
 foreach ($requiredFile in @($mavenWrapper, $devScript, $localExample)) {
@@ -312,6 +313,7 @@ $environment = @{
   'APP_VOICEINTELLIGENCE_RESULT_ENCRYPTION_KEY' = $resultEncryptionKey
   'PLATFORM_INTEGRATION_TOKEN' = (New-RandomHex 32)
   'VOICE_CONTROL_ENABLED' = 'true'
+  'APP_GIMBAL_CAMERA_STREAM_ENABLED' = 'false'
   'ROS_GATEWAY_V1_ENABLED' = 'false'
   'VISUAL_SENSOR_WEBSOCKET_ENABLED' = 'false'
   'ROS_ENABLED' = 'false'

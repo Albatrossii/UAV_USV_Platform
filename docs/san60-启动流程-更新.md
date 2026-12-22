@@ -39,6 +39,20 @@ $env:SAN60_PACKAGE_ROOT = 'E:\实际位置\SAN60_Windows_Offline_20261019'
 npm run dev:san60
 ```
 
+## 阿里云语音一起启动
+
+若本机已配置 `config/aliyun-demo.local.psd1`，上述 `npm run dev:san60` 会自动读取该配置，同时启用阿里云一句话识别、指令解析和本地仿真控制。三个阿里云字段、数据库信息与结果加密密钥只保存在被 Git 忽略的本机配置中；后端自动获取并刷新临时 Token。首次配置见 [阿里云语音快速启动](voice-control-p1/ALIYUN-QUICKSTART.md)。
+
+语音配置中的 `BackendPort`、`FrontendPort` 决定前后端端口；本机沿用 `8081 / 5177`。修改凭据或模式后需重新启动，已运行的后端不会自动读取新环境。FFmpeg 用于浏览器录音格式转换。预检命令：
+
+```powershell
+powershell -NoProfile -ExecutionPolicy Bypass -File .\scripts\start-san60-platform.ps1 -CheckOnly
+```
+
+登录后从顶部工作空间切换选择「算法仿真」（`/?workspace=simulation`），展开「任务控制台」→「场景配置」并生成场景，再用语音面板录制或上传“开始任务”“暂停任务”等指令。语音控制的是仿真任务，不是 SAN60 的回放按钮。
+
+若单设备指令提示「当前运行实例未启用单设备控制」，请确认当前是算法仿真工作区，并在新生成的运行开始后再说“第一架无人机悬停”。系统总览的真实任务上下文不等同于独立算法仿真；设备卡片的离线状态与阿里云识别是否成功是不同的检查项。
+
 ## 需要保留原四窗口操作时
 
 仍可分开运行各服务，但要将 SAN60 设为**手动输入模式**，让平台控制回放：

@@ -41,6 +41,7 @@ describe('enemy intent presentation', () => {
 
   it('moves the window inside its parent and supports resetting its position', async () => {
     const wrapper = mount(EnemyIntentTelemetry, { props: { frame: frame(), missionState: 'RUNNING' } })
+    expect(wrapper.get('footer').text()).toContain('数据集回放')
     const panel = wrapper.get('section').element as HTMLElement
     const parent = document.createElement('div')
     Object.defineProperties(parent, { clientWidth: { value: 800 }, clientHeight: { value: 600 } })

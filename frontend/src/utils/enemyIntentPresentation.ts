@@ -23,8 +23,10 @@ export function intentStageName(result: Record<string, unknown>, labels?: Labels
 export function intentSourceLabel(result: Record<string, unknown>, labels?: Labels) {
   const key = result.source === 'IMPORTED_REPLAY' ? 'source_imported'
     : result.source === 'SIMULATED_SENSOR' ? 'source_sensor' : 'source_preset'
-  const source = intentDisplay(labels, 'ui_zh', key)
-  return result.synthetic ? source + ' · ' + intentDisplay(labels, 'ui_zh', 'synthetic') : source
+  const source = key === 'source_preset'
+    ? '数据集回放 · 已观测航迹 · 非实机在线识别'
+    : intentDisplay(labels, 'ui_zh', key)
+  return result.synthetic ? source + ' · ' + (labels?.ui_zh.synthetic || '合成数据 · 测试权重') : source
 }
 
 // Keep archived five-class runs readable without exposing their old command choices.
