@@ -73,22 +73,44 @@ const statusLabel = computed(() => ({
   WAITING: props.metrics?.startupState === 'forming' ? '正在编队，完成后开始观测' : '等待编队护航后观测',
   OBSERVING: '正在观测双敌艇轨迹',
   CLASSIFYING: ui('classifying'),
-  RECOGNIZED: '编队意图已识别', ERROR: '识别未完成', CANCELLED: '观测已取消',
+  ERROR: '识别未完成', CANCELLED: '观测已取消',
 })[String(result.value?.status)] ?? '生成场景后生效')
+const responseComplete = computed(() => result.value?.responseComplete === true && !result.value.operatorOverride)
 const awaitingOperator = computed(() => result.value?.status === 'RECOGNIZED'
-  && result.value.mode === 'manual' && !result.value.operatorOverride && !result.value.responseActive)
+  && result.value.mode === 'manual' && !result.value.operatorOverride && !result.value.responseActive && !responseComplete.value)
 const probabilities = computed(() => intentProbabilities(result.value?.probabilities, props.labels))
+const stageStateLabel = { completed: '已完成', current: '进行中', pending: '待开始' }
 const responseStages = computed(() => {
   const sequence = result.value?.stages
-  return Array.isArray(sequence) && sequence.length === 3
-    ? sequence.map(code => intentDisplay(props.labels, 'stage_display_zh', code)) : []
+  if (!Array.isArray(sequence) || sequence.length !== 3) return []
+  const step = Number(result.value?.stageIndex) || 0
+  const active = result.value?.responseActive && !result.value.operatorOverride
+  return sequence.map((code, index) => {
+    const state: keyof typeof stageStateLabel = responseComplete.value || index + 1 < step ? 'completed'
+      : active && index + 1 === step ? 'current' : 'pending'
+    return { name: intentDisplay(props.labels, 'stage_display_zh', code), state }
+  })
 })
+const responseFormation = computed(() => {
+  const action = result.value?.responseAction
+  const name = result.value?.responseName
+  return props.labels?.ui_zh?.['formation_' + action]?.trim()
+    || (typeof name === 'string' ? name.trim() : '') || '队形演示'
+})
+const responseProgress = computed(() => {
+  const steps = responseStages.value
+  const progress = `${steps.filter(step => step.state !== 'pending').length}/${steps.length}`
+  if (responseComplete.value) return `已完成 · ${progress}`
+  if (result.value?.operatorOverride) return `演示已取消 · ${progress}`
+  if (awaitingOperator.value) return `${props.labels?.ui_zh?.waiting_response || '等待确认'} · ${progress}`
+  return progress
+})
+const stages = ['编队准备', '轨迹观测', '模型判别', '策略响应']
 const pipelineStage = computed(() => {
-  if (result.value?.status === 'RECOGNIZED') return 3
+  if (result.value?.status === 'RECOGNIZED') return responseComplete.value ? stages.length : 3
   if (result.value?.status === 'CLASSIFYING' || result.value?.status === 'ERROR') return 2
   return result.value?.status === 'OBSERVING' ? 1 : 0
 })
-const stages = ['编队准备', '轨迹观测', '模型判别', '策略响应']
 </script>
 
 <template>
@@ -100,6 +122,74 @@ const stages = ['编队准备', '轨迹观测', '模型判别', '策略响应']
         @change="update({ enabled: ($event.target as HTMLInputElement).checked })">
     </label>
     <div v-if="modelValue.enabled || result?.enabled" class="enemy-intent-body">
+      <div class="enemy-intent-result" :role="result?.enabled ? 'status' : undefined" aria-live="polite">
+        <div class="enemy-intent-result-header">
+          <strong>意图识别结果</strong>
+          <span v-if="result?.status === 'RECOGNIZED'" class="enemy-intent-result-badge">已识别</span>
+        </div>
+        <div v-if="result?.status === 'RECOGNIZED'" class="enemy-intent-recognized">
+          <strong class="enemy-intent-class">{{ intentClassName(result, labels) }}</strong>
+          <div class="enemy-intent-confidence">
+            <small>置信度</small>
+            <span>{{ (Number(result.confidence) * 100).toFixed(2) }}%</span>
+          </div>
+        </div>
+        <ol class="enemy-intent-pipeline" aria-label="意图识别阶段">
+          <li v-for="(stage, index) in stages" :key="stage" :aria-current="index === pipelineStage ? 'step' : undefined"
+            :data-state="index < pipelineStage ? 'completed' : index === pipelineStage ? 'current' : 'pending'"
+            :class="{ completed: index < pipelineStage, current: index === pipelineStage }">
+            <i aria-hidden="true">{{ index < pipelineStage ? '✓' : index + 1 }}</i><span>{{ stage }}</span>
+          </li>
+        </ol>
+        <strong v-if="result?.status !== 'RECOGNIZED'">{{ needsReload ? ui('trajectory_mismatch') : statusLabel }}</strong>
+        <template v-if="!result || ['OBSERVING', 'WAITING', 'CLASSIFYING'].includes(String(result.status))">
+          <div class="enemy-intent-observation">
+            <progress :value="Number(result?.progress ?? 0)" max="100" aria-label="敌艇意图观测进度" />
+            <span>{{ result?.observedFrames ?? 0 }}/{{ result?.windowLength ?? 32 }} 帧</span>
+          </div>
+        </template>
+        <template v-if="result?.status === 'RECOGNIZED'">
+          <template v-if="responseStages.length">
+            <div class="response-stages-heading">
+              <strong>{{ responseFormation }}</strong>
+              <span>{{ responseProgress }}</span>
+            </div>
+            <ol class="response-stages" aria-label="队形演示步骤">
+              <li v-for="(stage, index) in responseStages" :key="index" :data-state="stage.state"
+                :aria-current="stage.state === 'current' ? 'step' : undefined"
+                :aria-label="stage.name + '，' + stageStateLabel[stage.state]">
+                <i aria-hidden="true">{{ stage.state === 'completed' ? '✓' : stage.state === 'current' ? '●' : '' }}</i>
+                <span class="response-stage-name">{{ stage.name }}</span>
+                <small v-if="stage.state === 'current'">进行中</small>
+              </li>
+            </ol>
+          </template>
+          <span v-else>{{ intentResponseLabel(result, labels) }}</span>
+          <button v-if="awaitingOperator && result.class_id" type="button" class="confirm-response"
+            :disabled="!canRespond || responding" @click="$emit('respond')">
+            {{ ui(responding ? 'response_confirming' : 'confirm_response') }}
+            {{ intentDisplay(labels, 'ui_zh', 'formation_' + result.responseAction) }}
+          </button>
+          <small v-if="awaitingOperator && responseError" class="enemy-intent-error" role="alert">{{ responseError }}</small>
+          <div v-if="probabilities.length" class="enemy-intent-probabilities">
+            <div v-for="item in probabilities" :key="item.code" :class="{ winner: item.code === result.intent }">
+              <span>{{ item.name }} {{ (item.value * 100).toFixed(1) }}%</span>
+              <div class="probability-track"><i :style="{ width: `${item.value * 100}%` }" /></div>
+            </div>
+          </div>
+          <small v-if="probabilities[0] && probabilities[1] && probabilities[0].value - probabilities[1].value < .1">前两类概率接近，请结合轨迹观察。</small>
+          <small v-if="importedResult && !result.class_id && result.replayEnded">原轨迹已结束，处置继续</small>
+        </template>
+        <span v-if="result?.status === 'ERROR'" class="enemy-intent-error">{{ ui(String(result.error || 'failure')) }}</span>
+        <div v-if="result?.source || (result?.status === 'RECOGNIZED' && result.class_id)" class="enemy-intent-metadata">
+          <small v-if="result?.status === 'RECOGNIZED' && result.class_id">
+            {{ result.class_id }} · {{ result.observedFrames }}/{{ result.windowLength ?? 32 }} {{ ui('frames') }}
+          </small>
+          <small v-if="result?.source" class="trajectory-filename">
+            {{ intentSourceLabel(result, labels) }}<template v-if="importedResult"> · {{ result.fileName }}</template>
+          </small>
+        </div>
+      </div>
       <template v-if="modelValue.enabled">
         <small v-if="labelsFailed" class="enemy-intent-error">{{ ui('label_failure') }}</small>
         <label>处置策略
@@ -151,65 +241,43 @@ const stages = ['编队准备', '轨迹观测', '模型判别', '策略响应']
         </p>
         <p>{{ ui('simulation_commands') }}</p>
       </template>
-      <div class="enemy-intent-result" :role="result?.enabled ? 'status' : undefined" aria-live="polite">
-        <ol class="enemy-intent-pipeline" aria-label="意图识别阶段">
-          <li v-for="(stage, index) in stages" :key="stage" :aria-current="index === pipelineStage ? 'step' : undefined"
-            :class="{ completed: index < pipelineStage, current: index === pipelineStage }">
-            <i>{{ index < pipelineStage ? '✓' : index + 1 }}</i><span>{{ stage }}</span>
-          </li>
-        </ol>
-        <strong>{{ needsReload ? ui('trajectory_mismatch') : statusLabel }}</strong>
-        <template v-if="!result || ['OBSERVING', 'WAITING', 'CLASSIFYING'].includes(String(result.status))">
-          <div class="enemy-intent-observation">
-            <progress :value="Number(result?.progress ?? 0)" max="100" aria-label="敌艇意图观测进度" />
-            <span>{{ result?.observedFrames ?? 0 }}/{{ result?.windowLength ?? 32 }} 帧</span>
-          </div>
-        </template>
-        <template v-if="result?.status === 'RECOGNIZED'">
-          <div class="enemy-intent-recognized">
-            {{ intentClassName(result, labels) }}
-            <span>{{ (Number(result.confidence) * 100).toFixed(2) }}%</span>
-          </div>
-          <small v-if="result.class_id">{{ result.class_id }} · {{ result.observedFrames }}/32 {{ ui('frames') }}</small>
-          <span>{{ intentResponseLabel(result, labels) }}</span>
-          <ol v-if="responseStages.length" class="response-stages" :aria-label="ui('stages')">
-            <li v-for="(name, i) in responseStages" :key="i"
-              :class="{ passed: i + 1 < Number(result.stageIndex) }"
-              :aria-current="i + 1 === result.stageIndex ? 'step' : undefined">
-              <i>{{ i + 1 }}</i>{{ name }}
-            </li>
-          </ol>
-          <button v-if="awaitingOperator && result.class_id" type="button" class="confirm-response"
-            :disabled="!canRespond || responding" @click="$emit('respond')">
-            {{ ui(responding ? 'response_confirming' : 'confirm_response') }}
-            {{ intentDisplay(labels, 'ui_zh', 'formation_' + result.responseAction) }}
-          </button>
-          <small v-if="awaitingOperator && responseError" class="enemy-intent-error" role="alert">{{ responseError }}</small>
-          <div v-if="probabilities.length" class="enemy-intent-probabilities">
-            <div v-for="item in probabilities" :key="item.code" :class="{ winner: item.code === result.intent }">
-              <span>{{ item.name }} {{ (item.value * 100).toFixed(1) }}%</span>
-              <div class="probability-track"><i :style="{ width: `${item.value * 100}%` }" /></div>
-            </div>
-          </div>
-          <small v-if="probabilities[0] && probabilities[1] && probabilities[0].value - probabilities[1].value < .1">前两类概率接近，请结合轨迹观察。</small>
-          <small v-if="importedResult && !result.class_id && result.replayEnded">原轨迹已结束，处置继续</small>
-        </template>
-        <span v-if="result?.status === 'ERROR'" class="enemy-intent-error">{{ ui(String(result.error || 'failure')) }}</span>
-        <small v-if="result?.source" class="trajectory-filename">
-          {{ intentSourceLabel(result, labels) }}<template v-if="importedResult"> · {{ result.fileName }}</template>
-        </small>
-      </div>
     </div>
   </section>
 </template>
 
 <style scoped>
 .enemy-intent-panel { min-width: 0; color: #d7eeed; }
-.response-stages { display: grid; gap: 3px; margin: 0; padding: 0; list-style: none; }
-.response-stages li { display: flex; align-items: center; gap: 6px; padding: 4px 6px; color: #95b8b7; border-radius: 4px; }
-.response-stages i { font: 11px monospace; }
-.response-stages li.passed { color: #82cabf; }
-.response-stages li[aria-current] { background: #13423f; color: #a4fff0; font-weight: 700; }
+.response-stages-heading { display: flex; align-items: baseline; justify-content: space-between; gap: 6px; }
+.response-stages-heading strong { min-width: 0; color: #f0fffc; font-size: 14px; overflow-wrap: anywhere; }
+.response-stages-heading span { color: #83f5e2; font-weight: 700; font-variant-numeric: tabular-nums; text-align: end; }
+.response-stages { display: grid; gap: 4px; margin: 0; padding: 0; list-style: none; }
+.response-stages li {
+  box-sizing: border-box;
+  display: grid;
+  grid-template-columns: 18px minmax(0, 1fr) auto;
+  min-height: 30px;
+  align-items: center;
+  gap: 7px;
+  padding: 4px 7px;
+  color: #f0fffc;
+  background: #12343b;
+  border: 1px solid transparent;
+  border-radius: 5px;
+  font-size: 12px;
+  font-weight: 600;
+  line-height: 1.3;
+}
+.response-stages i {
+  display: grid; place-items: center; box-sizing: border-box; width: 17px; height: 17px;
+  border: 1px solid #638687; border-radius: 50%; font: 700 11px/1 system-ui, sans-serif;
+}
+.response-stages li[data-state="completed"] { background: #102d34; }
+.response-stages li[data-state="completed"] i { border-color: #70e7d0; background: #70e7d0; color: #07302d; }
+.response-stages li[data-state="current"] { border-color: #4cbaaa; background: #17524d; }
+.response-stages li[data-state="current"] i { border-color: #83f5e2; color: #83f5e2; font-size: 8px; }
+.response-stages li[data-state="pending"] { color: #c0d9da; background: #112d34; }
+.response-stage-name { overflow-wrap: anywhere; }
+.response-stages small { color: #a3fff0; font-weight: 700; white-space: nowrap; }
 .confirm-response { padding: 7px; border: 1px solid #5fcdbb; border-radius: 4px; background: #136658; color: white; font: inherit; cursor: pointer; }
 .confirm-response:disabled { opacity: .6; cursor: not-allowed; }
 .enemy-intent-enable {
@@ -249,7 +317,7 @@ const stages = ['编队准备', '轨迹观测', '模型判别', '策略响应']
 .enemy-intent-enable input:checked { border-color: #2dd4bf; background: #15635d; }
 .enemy-intent-enable input:checked::before { inset-inline: auto 2px; background: #a3fff0; }
 .enemy-intent-enable input:disabled { opacity: .55; cursor: not-allowed; }
-.enemy-intent-body { display: grid; gap: 8px; margin: 7px 0 0 4px; padding: 1px 0 2px 9px; border-inline-start: 2px solid #2dd4bf; }
+.enemy-intent-body { display: grid; grid-template-columns: minmax(0, 1fr); gap: 8px; margin: 7px 0 0 4px; padding: 1px 0 2px 9px; border-inline-start: 2px solid #2dd4bf; }
 label { display: grid; gap: 4px; font-size: 11px; }
 select { box-sizing: border-box; width: 100%; min-width: 0; min-height: 30px; padding: 0 6px; border: 1px solid #1e444d; border-radius: 5px; background: #081c22; color: #e6f6f4; }
 .trajectory-source { min-width: 0; margin: 0; padding: 0; border: 0; }
@@ -269,11 +337,34 @@ select { box-sizing: border-box; width: 100%; min-width: 0; min-height: 30px; pa
 .trajectory-picker.disabled, .trajectory-reset:disabled { cursor: not-allowed; opacity: .55; }
 .trajectory-filename { overflow-wrap: anywhere; }
 p, small { margin: 0; color: #a6c1c1; font-size: 11px; line-height: 1.6; }
-.enemy-intent-result { display: grid; gap: 7px; padding: 8px; border: 1px solid #1e444d; border-radius: 6px; background: #081c22; font-size: 11px; }
+.enemy-intent-result {
+  display: grid; grid-template-columns: minmax(0, 1fr); gap: 9px; padding: 9px;
+  border: 1px solid #1e444d; border-radius: 7px; background: #0b242b; font-size: 11px;
+}
+.enemy-intent-result-header { display: flex; align-items: center; justify-content: space-between; gap: 6px; }
+.enemy-intent-result-header strong { color: #f0fffc; font-size: 14px; }
+.enemy-intent-result-badge {
+  padding: 2px 6px; border-radius: 4px; background: #174d48; color: #95ffe7; font-weight: 700; white-space: nowrap;
+}
+.enemy-intent-metadata { display: grid; gap: 2px; padding-top: 6px; border-top: 1px solid #30535a; }
 .enemy-intent-observation { display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: center; gap: 6px; font-variant-numeric: tabular-nums; }
 progress { width: 100%; height: 8px; accent-color: #2dd4bf; }
-.enemy-intent-recognized { display: flex; justify-content: space-between; align-items: center; gap: 5px; padding: 6px 8px; border: 1px solid #256c63; border-radius: 5px; background: #113b3c; color: #a3fff0; font-size: 15px; }
-.enemy-intent-recognized span { font-size: 12px; font-variant-numeric: tabular-nums; }
+.enemy-intent-recognized {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) max-content;
+  align-items: center;
+  gap: 8px;
+  padding: 6px 8px;
+  border: 1px solid #2c5759;
+  border-radius: 5px;
+  background: #113b3c;
+}
+.enemy-intent-class { color: #f0fffc; font-size: 21px; font-weight: 800; line-height: 1.15; overflow-wrap: anywhere; }
+.enemy-intent-confidence {
+  display: grid; justify-items: end; color: #83f5e2; font-size: 13px; font-weight: 700;
+  line-height: 1.15; font-variant-numeric: tabular-nums; white-space: nowrap;
+}
+.enemy-intent-confidence small { color: #b9d4d5; font-size: 10px; }
 .enemy-intent-probabilities { display: grid; gap: 7px; color: #a6c1c1; font-size: 10px; }
 .enemy-intent-probabilities>div { display: grid; grid-template-columns: 5.8em minmax(0, 1fr); align-items: center; gap: 5px; font-variant-numeric: tabular-nums; }
 .enemy-intent-probabilities .winner { color: #8bf2d7; }
@@ -281,11 +372,12 @@ progress { width: 100%; height: 8px; accent-color: #2dd4bf; }
 .probability-track i { display: block; height: 100%; background: #5e8a9c; transition: width .6s ease; }
 .winner .probability-track i { background: #78e9ca; }
 .enemy-intent-pipeline { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); margin: 0 0 2px; padding: 0; list-style: none; gap: 3px; }
-.enemy-intent-pipeline li { position: relative; display: grid; gap: 4px; justify-items: center; text-align: center; color: #97b9bf; font-size: 9px; }
+.enemy-intent-pipeline li { position: relative; display: grid; gap: 4px; justify-items: center; text-align: center; color: #a3c1c5; font-size: 11px; }
 .enemy-intent-pipeline i { display: grid; place-items: center; width: 21px; height: 21px; border: 1px solid #31525e; border-radius: 50%; font-style: normal; }
 .enemy-intent-pipeline li:not(:last-child)::after { content: ''; position: absolute; inset: 11px -50% auto 50%; margin-inline: 13px 10px; border-top: 1px solid #31525e; }
 .enemy-intent-pipeline .completed::after { border-color: #2dd4bf; }
-.enemy-intent-pipeline .completed { color: #91c6be; }
+.enemy-intent-pipeline .completed { color: #e0f3f3; }
+.enemy-intent-pipeline .completed i { border-color: #70e7d0; background: #70e7d0; color: #07302d; font-weight: 700; }
 .enemy-intent-pipeline .current { color: #a7ffe4; }
 .enemy-intent-pipeline .current i { border-color: #76e3c8; background: #1a4f48; box-shadow: 0 0 10px #72dfc525; }
 @media(prefers-reduced-motion:reduce) { .probability-track i { transition: none; } }

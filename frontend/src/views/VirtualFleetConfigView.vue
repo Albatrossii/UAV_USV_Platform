@@ -703,10 +703,8 @@ async function applyIntentResponse() {
 }
 
 const importedObservation = computed(() => {
-  const frame = currentAlgorithmFrame.value
-  const info = frame?.metrics.enemyIntent as Record<string, unknown> | undefined
-  if (frame?.runId !== state.runId || info?.enabled !== true ||
-    (info.source !== 'IMPORTED_REPLAY' && info.model !== 'double_99')) return ''
+  const info = intentState.value
+  if (info?.enabled !== true || info.source !== 'IMPORTED_REPLAY') return ''
   if (info.status === 'CLASSIFYING') return intentUi('classifying')
   if (info.status === 'RECOGNIZED' && info.class_id) {
     const stage = info.responseActive ? intentStageName(info, intentLabels.value) : ''
@@ -717,6 +715,45 @@ const importedObservation = computed(() => {
   if (info.status !== 'OBSERVING' || info.windowLength !== 32 || typeof count !== 'number'
     || !Number.isInteger(count) || count < 0 || count > 32) return ''
   return count === 32 ? '观测完成 · 等待识别' : `轨迹观测 ${count}/32 帧`
+})
+const trajectoryTask = computed(() => {
+  const intent = intentState.value
+  if (intent?.model !== 'double_99' || intent.enabled !== true) return null
+
+  const observed = Number(intent.observedFrames) || 0
+  const windowLength = Number(intent.windowLength) || 32
+  const frames = `${observed}/${windowLength} 帧`
+  const paused = state.mission === 'PAUSED'
+  switch (intent.status) {
+    case 'WAITING':
+      return { phase: '编队准备', detail: '等待编队就位，完成后开始观测', progress: frames }
+    case 'OBSERVING':
+      return { phase: '轨迹观测', detail: paused ? '两艇轨迹观测已暂停' : '正在观测两艇轨迹', progress: frames }
+    case 'CLASSIFYING':
+      return { phase: '模型判别', detail: '观测完成，正在识别意图', progress: frames }
+    case 'RECOGNIZED': {
+      const stages = Array.isArray(intent.stages) ? intent.stages : []
+      const index = Number(intent.stageIndex) || 0
+      const progress = `${index}/${stages.length || 3}`
+      const stage = intentStageName(intent, intentLabels.value)
+        || intentDisplay(intentLabels.value, 'stage_display_zh', stages[index - 1])
+      if (intent.operatorOverride) return { phase: '队形演示已取消', detail: '人工接管', progress }
+      if (intent.responseComplete) return { phase: '队形演示已完成', detail: stage, progress }
+      if (!intent.responseActive) {
+        const detail = intent.mode === 'manual' ? '等待确认演示' : '正在准备队形演示'
+        return { phase: '识别完成', detail, progress }
+      }
+      const detail = paused ? ['演示已暂停', stage].filter(Boolean).join(' · ')
+        : stage ? `正在演示 · ${stage}` : '正在演示队形'
+      return { phase: '队形演示', detail, progress }
+    }
+    case 'CANCELLED':
+      return { phase: '意图识别已取消', detail: '', progress: '' }
+    case 'ERROR':
+      return { phase: '识别未完成', detail: '模型判别失败', progress: frames }
+    default:
+      return null
+  }
 })
 const importedStatus = computed(() => {
   const frame = currentAlgorithmFrame.value
@@ -2584,7 +2621,13 @@ watch((): WorkspaceHeaderState => ({
             <div class="vf-unity-stage" data-simulation-viewport></div>
             <CommandGroupSummary :metrics="missionMetrics" />
             <div class="vf-live-strip">
-            <span v-if="importedStatus && intentState?.model !== 'double_99'" class="vf-imported-replay" :data-appearance="importedStatus.ended ? 'complete' : importedStatus.appearance">
+            <div v-if="trajectoryTask" class="vf-trajectory-task"
+              :title="[trajectoryTask.phase, trajectoryTask.progress, trajectoryTask.detail].filter(Boolean).join(' · ')">
+              <strong class="vf-trajectory-task-phase" role="status">{{ trajectoryTask.phase }}</strong>
+              <strong v-if="trajectoryTask.progress" class="vf-trajectory-task-progress">{{ trajectoryTask.progress }}</strong>
+              <strong v-if="trajectoryTask.detail" class="vf-trajectory-task-detail">{{ trajectoryTask.detail }}</strong>
+            </div>
+            <span v-else-if="importedStatus && intentState?.model !== 'double_99'" class="vf-imported-replay" :data-appearance="importedStatus.ended ? 'complete' : importedStatus.appearance">
               <span role="status" class="vf-imported-replay-status">
                 <i aria-hidden="true"></i>
                 <strong>{{ importedStatus.ended ? '轨迹回放已结束' : '已识别 · ' + importedStatus.intentName }}</strong>
@@ -2599,8 +2642,7 @@ watch((): WorkspaceHeaderState => ({
             <span v-else><i></i>阶段 <strong>{{ importedObservation || missionPhaseLabel }}</strong></span>
             <span>可见目标 <strong>{{ visibleTargetCount }}</strong></span>
             <span v-if="isCaptureAlgorithm">行动距离 <strong>{{ Number(missionMetrics.targetTravelDistanceM ?? 0).toFixed(0) }} m</strong></span>
-            <span v-else-if="intentState?.model === 'double_99'">{{ intentUi('stages') }} <strong>{{ intentState.stageIndex ?? 0 }}/3</strong></span>
-            <span v-else>已捕获 <strong>{{ Number(missionMetrics.capturedThreatCount ?? 0) }}/{{ scenarioPlan.threatCount }}</strong></span>
+            <span v-else-if="intentState?.model !== 'double_99'">已捕获 <strong>{{ Number(missionMetrics.capturedThreatCount ?? 0) }}/{{ scenarioPlan.threatCount }}</strong></span>
             <span v-if="!isCaptureAlgorithm && postMissionFormationRequiredCount > 0">
               机动余量归队 <strong>{{ postMissionFormationReadyCount }}/{{ postMissionFormationRequiredCount }}</strong>
             </span>
@@ -2927,6 +2969,13 @@ watch((): WorkspaceHeaderState => ({
 .vf-live-strip { display: flex; min-height: 34px; padding: 0 13px; align-items: center; flex-wrap: wrap; gap: 8px 18px; color: #7ea7a5; background: #06191f; border-top: 1px solid rgba(108,228,213,.16); border-bottom: 1px solid rgba(108,228,213,.1); font-size: 10px; }
 .vf-live-strip span { display: inline-flex; align-items: center; gap: 5px; }
 .vf-live-strip strong { color: #eafffb; font-size: 11px; }
+.vf-trajectory-task {
+  display: flex; align-items: baseline; flex: 0 1 auto; min-width: 0; gap: 10px; white-space: nowrap;
+}
+.vf-live-strip .vf-trajectory-task strong { font-size: 18px; line-height: 1.2; }
+.vf-trajectory-task .vf-trajectory-task-phase { color: #80efda; }
+.vf-live-strip .vf-trajectory-task .vf-trajectory-task-progress { font-size: 15px; font-variant-numeric: tabular-nums; }
+.vf-trajectory-task-detail { min-width: 0; overflow: hidden; text-overflow: ellipsis; }
 .vf-ring-legend { display: flex; align-items: center; gap: 16px; margin-left: auto; white-space: nowrap; }
 .vf-ring-legend > div { display: flex; align-items: center; gap: 4px; --ring: #45dcff; }
 .vf-ring-legend .inner { --ring: #ff825a; }

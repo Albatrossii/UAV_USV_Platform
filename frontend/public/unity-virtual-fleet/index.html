@@ -90,6 +90,7 @@
       }
       #trajectory-hud span { color: #b2d1d6; font-size: 12px; }
       #trajectory-hud span:empty { display: none; }
+      body.embedded #trajectory-hud:not([hidden]) { display: none; }
       @media (max-width: 480px), (max-height: 300px) {
         #trajectory-hud:not([hidden]) {
           bottom: 5px; left: 5px; padding: 4px 8px; max-width: calc(100% - 10px); font-size: 12px;

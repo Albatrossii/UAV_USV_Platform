@@ -87,18 +87,45 @@ describe('EnemyIntentPanel', () => {
     expect(wrapper.find('.enemy-intent-recognized').exists()).toBe(false)
     for (const stageIndex of [1, 2, 3]) {
       await wrapper.setProps({ metrics: { enemyIntent: { ...prediction, mode: 'automatic', responseActive: true, stageIndex } } })
+      const steps = wrapper.findAll('.response-stages li')
+      expect(steps.map(step => step.attributes('data-state'))).toEqual(
+        [1, 2, 3].map(index => index < stageIndex ? 'completed' : index === stageIndex ? 'current' : 'pending'),
+      )
+      expect(steps.filter(step => step.attributes('aria-current') === 'step')).toEqual([steps[stageIndex - 1]])
       expect(wrapper.get('.response-stages [aria-current="step"]').text()).toContain(
         ['第一段', '第二段', '第三段'][stageIndex - 1],
       )
     }
-    const text = wrapper.get('[role="status"]').text()
+    const card = wrapper.get('.enemy-intent-result')
+    const text = card.text()
     expect(text).toContain('类别八')
     expect(text).toContain('78.40%')
     expect(text).toContain('协同收敛队形')
     expect(text).toContain('合成数据')
+    expect(card.get('.enemy-intent-metadata').text()).toContain('CLASS_08')
+    const partSelectors = [
+      '.enemy-intent-recognized',
+      '.enemy-intent-pipeline',
+      '.response-stages',
+      '.enemy-intent-metadata',
+      '[aria-label="预设轨迹选择"]',
+    ]
+    expect(wrapper.findAll(partSelectors.join(', ')).map(part => part.element)).toEqual(
+      partSelectors.map(selector => wrapper.get(selector).element),
+    )
     expect(wrapper.find('.enemy-intent-probabilities').exists()).toBe(false)
     expect(wrapper.find('.confirm-response').exists()).toBe(false)
-    expect(wrapper.get('[aria-current="step"]').text()).toContain('策略响应')
+    expect(card.get('.enemy-intent-pipeline [aria-current="step"]').text()).toContain('策略响应')
+
+    await wrapper.setProps({
+      metrics: { enemyIntent: { ...prediction, mode: 'automatic', responseActive: true, responseComplete: true, stageIndex: 3 } },
+    })
+    expect(card.findAll('.response-stages li').map(step => step.attributes('data-state')))
+      .toEqual(['completed', 'completed', 'completed'])
+    expect(card.findAll('.enemy-intent-pipeline li').map(step => step.attributes('data-state')))
+      .toEqual(['completed', 'completed', 'completed', 'completed'])
+    expect(card.find('[aria-current="step"]').exists()).toBe(false)
+    expect(card.get('.response-stages-heading').text()).toContain('已完成 · 3/3')
   })
 
   it('marks recognition complete and only confirms a manual response on user action', async () => {
@@ -108,8 +135,12 @@ describe('EnemyIntentPanel', () => {
     } })
     expect(wrapper.get('[role="status"]').text()).toContain('等待确认')
     expect(wrapper.get('[role="status"]').text()).toContain('场景感知')
-    expect(wrapper.findAll('.completed')[2]?.text()).toBe('✓模型判别')
-    expect(wrapper.get('[aria-current="step"]').text()).toContain('策略响应')
+    const pipeline = wrapper.findAll('.enemy-intent-pipeline li')
+    expect(pipeline[2]?.attributes('data-state')).toBe('completed')
+    expect(wrapper.findAll('.response-stages li').map(step => step.attributes('data-state')))
+      .toEqual(['pending', 'pending', 'pending'])
+    expect(wrapper.find('.response-stages [aria-current="step"]').exists()).toBe(false)
+    expect(wrapper.get('.enemy-intent-pipeline [aria-current="step"]').text()).toContain('策略响应')
     expect(wrapper.emitted('respond')).toBeUndefined()
     await wrapper.get('.confirm-response').trigger('click')
     expect(wrapper.emitted('respond')).toHaveLength(1)

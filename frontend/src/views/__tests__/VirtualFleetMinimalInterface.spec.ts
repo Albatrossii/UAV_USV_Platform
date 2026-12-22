@@ -382,6 +382,64 @@ describe('VirtualFleetConfigView minimal simulation interface', () => {
     expect(controlAlgorithmRun).not.toHaveBeenCalled()
   })
 
+  it('shows trajectory tasks and progress beside the range controls in the existing status bar', async () => {
+    const { wrapper, setup } = await createView()
+    setup.state.algorithm = 'ESCORT_GUARD'
+    const viewport = wrapper.get('[data-simulation-viewport]').element
+    const recognized = { status: 'RECOGNIZED', class_id: 'CLASS_08', confidence: .9987 }
+    const steps = [
+      {
+        intent: { status: 'WAITING', observedFrames: 0 },
+        text: ['编队准备', '0/32 帧', '等待编队就位，完成后开始观测'],
+      },
+      {
+        intent: { status: 'OBSERVING', observedFrames: 18 },
+        text: ['轨迹观测', '18/32 帧', '正在观测两艇轨迹'],
+      },
+      {
+        intent: { status: 'CLASSIFYING' },
+        text: ['模型判别', '32/32 帧', '观测完成，正在识别意图'],
+      },
+      {
+        intent: { ...recognized, stageIndex: 0, responseActive: false },
+        text: ['识别完成', '0/3', '等待确认演示'],
+      },
+      {
+        intent: { ...recognized, stageIndex: 2, responseActive: true, stageName: '协同围捕' },
+        text: ['队形演示', '2/3', '正在演示 · 协同围捕'],
+      },
+      {
+        mission: 'PAUSED',
+        intent: { ...recognized, stageIndex: 2, responseActive: true, stageName: '协同围捕' },
+        text: ['队形演示', '2/3', '演示已暂停 · 协同围捕'],
+      },
+      {
+        intent: { ...recognized, stageIndex: 3, responseActive: true, responseComplete: true, stageName: '展示围捕结果' },
+        text: ['队形演示已完成', '3/3', '展示围捕结果'],
+      },
+    ]
+
+    for (const [index, step] of steps.entries()) {
+      setup.state.mission = step.mission ?? 'RUNNING'
+      setup.currentAlgorithmFrame = {
+        ...frame(index + 1), algorithmCode: 'ESCORT_GUARD',
+        metrics: {
+          enemyIntent: {
+            enabled: true, model: 'double_99', source: 'DATASET_REPLAY', mode: 'manual',
+            observedFrames: 32, windowLength: 32, ...step.intent,
+          },
+        },
+      }
+      await flushPromises()
+
+      const footer = wrapper.get('.vf-live-strip')
+      const task = footer.get('.vf-trajectory-task')
+      expect(task.findAll('strong').map(label => label.text())).toEqual(step.text)
+      expect(footer.findAll('.vf-ring-legend input')).toHaveLength(2)
+      expect(wrapper.get('[data-simulation-viewport]').element).toBe(viewport)
+    }
+  })
+
   it('uses the shared outer shell without adding or removing task-console content', async () => {
     const { wrapper, setup, postToUnity } = await createView(true)
     expect(wrapper.findComponent(ConsoleLayout).exists()).toBe(false)
