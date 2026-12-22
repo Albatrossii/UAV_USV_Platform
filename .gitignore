@@ -24,7 +24,6 @@ __pycache__/
 .venv-p0/
 algorithm-service/.venv/
 algorithm-service/trajectory-local/
-algorithm-service/config/local_labels.json
 
 # Per-machine Aliyun demo credentials and database settings.
 config/aliyun-demo.local.psd1
