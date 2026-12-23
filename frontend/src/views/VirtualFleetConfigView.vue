@@ -286,7 +286,7 @@ const strikeReferencePreset = computed(() => enemyIntentConfig.value.enabled
   && !enemyIntentConfig.value.importedTrajectory)
 const ringValues = {
   regular: { outer: 168, inner: 32 },
-  strike: { outer: 180, inner: 90 },
+  strike: { outer: 210, inner: 90 },
 }
 if (restoredIntentLocked && restoredReferenceRings) {
   ringValues[strikeReferencePreset.value ? 'strike' : 'regular'] = { ...ringRadius }

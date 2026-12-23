@@ -13,9 +13,12 @@ from app.vendor.intent_20261117 import GBCSSFLA as scene
 RANGE_REPLAY_STAGES = ("MODE_CRUISE", "MODE_ARC_FORMATION", "MODE_COOP_CONVERGE")
 RANGE_REVEAL_STEPS = 100
 RANGE_ESCORT_DISPLAY_STEPS = 96
+RANGE_GUARD_DISPLAY_STEPS = 120
 # The strike storyboard uses larger decorative rings and a gentler animation pace.
-RANGE_REPLAY_RINGS = {"outerM": 180, "innerM": 90}
+RANGE_REPLAY_RINGS = {"outerM": 210, "innerM": 90}
 RANGE_REPLAY_MOTION_FRACTION = .55
+RANGE_APPROACH_STAGGER_M = 20.
+RANGE_APPROACH_BEND_M = np.array([-18., 24.])
 RANGE_LOOP_MOTION_FRACTION = .5
 RANGE_LOOP_SPAN_M = 24.
 
@@ -99,7 +102,9 @@ class TrajectoryEscortAdapter(CommandEscortAdapter):
         self.stage_index = 0
         self.stage_ticks = 0
         self.range_guard_displayed = False
+        self.range_guard_display_ticks = 0
         self.range_final_formation_ready = None
+        self.range_approach_distance = 0.
         self.reference_motion_ticks = 0
         self.range_targets_revealed = False
         self.range_intro_complete = False
@@ -180,7 +185,7 @@ class TrajectoryEscortAdapter(CommandEscortAdapter):
             self.sample_ticks = np.r_[0, np.cumsum(np.maximum(steps, 1).astype(int))]
         if self.berth_layout:
             water = NativeReturnPlanner(self.config)
-            display_route = (np.concatenate((self.range_entry_start[None], route, self.range_endpoint[None]))
+            display_route = (np.concatenate((self.range_entry_start[None], route, self.range_approach_paths[1:]))
                              if self.range_replay else route)
             tracks = (display_route - origin) * self.scale + self.scene_origin[:2]
             if any(not water.route_clear(a, b) for track in tracks.transpose(1, 0, 2)
@@ -190,16 +195,20 @@ class TrajectoryEscortAdapter(CommandEscortAdapter):
             task.position[:2] = position
 
     def _range_storyboard(self, origin, forward, side):
-        # Two independently authored straight display tracks. The left and
-        # right illustrations preserve their initial visual bearings instead
-        # of joining a common path at the center of the scene.
+        # Fixed display curves with different starting distances and bends.
+        # The underlying observation samples remain unchanged.
         directions = np.array([forward - side, forward + side]) / math.sqrt(2.)
+        lateral_axes = np.column_stack((-directions[:, 1], directions[:, 0]))
         display_step = self._range_animation_step()
         end_radius = self.reference_rings["outerM"] / self.scale + display_step * RANGE_ESCORT_DISPLAY_STEPS + .5
-        start_radius = end_radius + 1.5
-        self.range_entry_start = origin + (start_radius + 1.5) * directions
-        radii = np.linspace(start_radius, end_radius, WINDOW)
-        route = origin + radii[:, None, None] * directions
+        end_radii = end_radius + np.array([0., RANGE_APPROACH_STAGGER_M / self.scale])
+        start_radii = end_radii + 1.5
+        self.range_entry_start = origin + (start_radii + 1.5)[:, None] * directions
+        radii = np.linspace(start_radii, end_radii, WINDOW)
+        progress = np.linspace(0., 1., WINDOW)[:, None]
+        bends = .25 * RANGE_APPROACH_BEND_M / self.scale * np.sin(math.pi * progress) ** 2
+        route = origin + radii[:, :, None] * directions + bends[:, :, None] * lateral_axes
+        route[[0, -1]] = origin + radii[[0, -1], :, None] * directions
         self.path = route
         times = np.array([row["timestamp"] for row in self.source_window[::2]], float)
         travel = np.linalg.norm(np.diff(route, axis=0), axis=2).max(axis=1)
@@ -213,6 +222,14 @@ class TrajectoryEscortAdapter(CommandEscortAdapter):
             raise ValueError("REFERENCE_RING_TOO_SMALL_FOR_DISPLAY")
         radius = (inner + clearance) / 2
         self.range_endpoint = origin + radius / self.scale * directions
+        progress = np.linspace(0., 1., 129)[:, None]
+        bends = RANGE_APPROACH_BEND_M / self.scale * np.sin(math.pi * progress) ** 2
+        approach = route[-1][None] + progress[:, :, None] * (self.range_endpoint - route[-1])[None]
+        self.range_approach_paths = approach + bends[:, :, None] * lateral_axes
+        self.range_approach_paths[[0, -1]] = np.array([route[-1], self.range_endpoint])
+        self.range_approach_distances = np.vstack((np.zeros(2), np.cumsum(
+            np.linalg.norm(np.diff(self.range_approach_paths, axis=0), axis=2), axis=0)))
+        self.range_loop_paths, self.range_loop_distances = self._range_loop_curves()
         return route
 
     def _range_animation_step(self):
@@ -287,28 +304,60 @@ class TrajectoryEscortAdapter(CommandEscortAdapter):
     def _range_display_active(self):
         return self.range_replay and self.result.get("class_id") == "CLASS_09"
 
-    def _range_loop_goal(self, step):
-        # A repeating illustration along the two previously validated display
-        # segments. The two clocks have different periods for visual variety.
+    def _range_loop_curves(self):
+        # Fixed asymmetric display curves with a concave bend in each loop.
+        # Pre-sample them so playback can advance by arc length rather than
+        # moving faster where the curve parameter stretches.
         track = self.path[-1] - self.range_endpoint
         lengths = np.linalg.norm(track, axis=1)
         spans = np.minimum(lengths, RANGE_LOOP_SPAN_M / self.scale)
-        period = max(2, math.ceil(math.pi * spans.max() / step))
-        periods = np.array([period, math.ceil(period * 1.25)])
-        phase = math.tau * (self.stage_ticks % periods) / periods
-        distances = spans * (1. - np.cos(phase)) / 2.
-        return self.range_endpoint + (distances / lengths)[:, None] * track
+        axes = track / lengths[:, None]
+        lateral_axes = np.column_stack((-axes[:, 1], axes[:, 0]))
+        phase = np.linspace(0., math.tau, 513)[:, None]
+        sine, cosine = np.sin(phase), np.cos(phase)
+        second_harmonic = np.sin(2. * phase)
+        lengthwise = spans * .5 * (1. - cosine) * (
+            1. + np.array([.48, -.38]) * sine + np.array([.38, -.34]) * second_harmonic)
+        sideways = spans * np.array([.50, .45]) * sine * (
+            1. + .30 * cosine + np.array([.26, -.24]) * second_harmonic)
+        paths = (self.range_endpoint[None] + lengthwise[:, :, None] * axes[None]
+                 + sideways[:, :, None] * lateral_axes[None])
+        paths[-1] = paths[0]
+        distances = np.vstack((np.zeros(2), np.cumsum(np.linalg.norm(np.diff(paths, axis=0), axis=2), axis=0)))
+        return paths, distances
+
+    def _range_loop_periods(self, step):
+        lengths = self.range_loop_distances[-1]
+        return np.maximum(2, np.ceil(lengths * np.array([1.10, 1.25]) / step).astype(int))
+
+    def _range_loop_goal(self, step):
+        periods = self._range_loop_periods(step)
+        progress = (self.stage_ticks % periods) / periods
+        # A small periodic speed variation, within the display motion budget.
+        distances = self.range_loop_distances[-1] * (progress + .08 * np.sin(math.tau * progress) / math.tau)
+        return np.array([
+            [np.interp(distance, self.range_loop_distances[:, index], self.range_loop_paths[:, index, axis])
+             for axis in range(2)]
+            for index, distance in enumerate(distances)
+        ])
 
     def _advance_range_display(self):
         # This is a fixed animation clip for virtual models, not a navigation command.
         if (self.stage_index == 2 and self.controller.action == "guard"
                 and self.controller.animation_finished and self._clearance_satisfied):
             self.range_guard_displayed = True
+            self.range_guard_display_ticks += 1
         step = self._range_animation_step()
-        target = self.range_endpoint
         if self.stage_index == 3:
             step *= RANGE_LOOP_MOTION_FRACTION
             target = self._range_loop_goal(step)
+        else:
+            self.range_approach_distance += step
+            target = np.array([
+                [np.interp(self.range_approach_distance, self.range_approach_distances[:, index],
+                           self.range_approach_paths[:, index, axis]) for axis in range(2)]
+                for index in range(2)
+            ])
         current = np.array([task.position[:2] for task in self.sim.threats])
         delta = target + self._reference_offset() - current
         distance = float(np.linalg.norm(delta, axis=1).max())
@@ -491,7 +540,7 @@ class TrajectoryEscortAdapter(CommandEscortAdapter):
             self.stage_index = 2
             self.stage_ticks = 0
         elif (self.stage_index == 2 and distance <= self.reference_rings["innerM"]
-              and self.range_guard_displayed and self.stage_ticks >= 48):
+              and self.range_guard_display_ticks >= RANGE_GUARD_DISPLAY_STEPS):
             self.stage_index = 3
             self.stage_ticks = 0
         elif (self.stage_index == 3 and self.stage_ticks >= 48

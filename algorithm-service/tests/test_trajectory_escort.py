@@ -5,7 +5,7 @@ import pytest
 import math
 from types import SimpleNamespace
 
-from app.adapters.trajectory_escort import TrajectoryEscortAdapter
+from app.adapters.trajectory_escort import RANGE_GUARD_DISPLAY_STEPS, RANGE_LOOP_MOTION_FRACTION, TrajectoryEscortAdapter
 from app.intent.trajectory_window import FORMATIONS, TrajectoryService
 from app.trajectory.api import app
 from app.trajectory.data import DEFAULT_CONFIG
@@ -213,24 +213,30 @@ def test_strike_ring_display_retains_two_independent_three_slot_groups(requests,
     assert all(platform.assigned_threat_id is None for platform in sim.platforms)
 
 
-@pytest.mark.parametrize("outer,inner", [(180, 90), (168, 32), (150, 40)])
+@pytest.mark.parametrize("outer,inner", [(210, 90), (168, 32), (150, 40)])
 def test_strike_preset_display_waits_for_both_reference_ring_entries(requests, outer, inner):
     cfg = config("PRESET_09")
-    if (outer, inner) != (180, 90):
+    if (outer, inner) != (210, 90):
         cfg["enemyIntent"]["referenceRings"] = {"outerM": outer, "innerM": inner}
     adapter = build_adapter("ESCORT_GUARD", 413, cfg)
     preview = adapter.step()
     assert preview.metrics["enemyIntent"]["referenceRings"] == {"outerM": outer, "innerM": inner}
-    # The pre-authored illustrations have constant, distinct bearings rather
-    # than joining a common display lane during the observation clip.
+    # Each authored illustration starts and ends in its own visual sector,
+    # with a bend on the observation and subsequent display segments.
     forward = adapter.base.sim.forward
-    for pair in [adapter.base.range_entry_start, *adapter.base.path, adapter.base.range_endpoint]:
+    for pair in [adapter.base.range_entry_start, adapter.base.path[0], adapter.base.path[-1], adapter.base.range_endpoint]:
         bearings = sorted(math.degrees(math.atan2(
             forward[0] * (point[1] - adapter.base.native_origin[1])
             - forward[1] * (point[0] - adapter.base.native_origin[0]),
             forward[0] * (point[0] - adapter.base.native_origin[0])
             + forward[1] * (point[1] - adapter.base.native_origin[1]))) for point in pair)
         assert bearings == pytest.approx([-45, 45])
+    axes = adapter.base.range_endpoint - adapter.base.native_origin[:2]
+    axes /= np.linalg.norm(axes, axis=1)[:, None]
+    lateral = np.column_stack((-axes[:, 1], axes[:, 0]))
+    for path in (adapter.base.path, adapter.base.range_approach_paths):
+        offsets = np.sum((path - path[0]) * lateral[None, :, :], axis=2)
+        assert np.all(np.ptp(offsets, axis=0) > .1)
     assert not any(target.visible for target in preview.targets[1:])
     start_escort_for_run(adapter, "START")
     adapter.set_mission_active(True)
@@ -244,6 +250,8 @@ def test_strike_preset_display_waits_for_both_reference_ring_entries(requests, o
     guard_inside_visual_ring = False
     continuous_since = None
     loop_positions = []
+    loop_headings = None
+    outer_entries, inner_entries = {}, {}
     for tick in range(16000):
         frame = adapter.step()
         info = frame.metrics["enemyIntent"]
@@ -272,10 +280,18 @@ def test_strike_preset_display_waits_for_both_reference_ring_entries(requests, o
         if not info["responseActive"]:
             continue
         assert info["class_id"] == "CLASS_09"
+        for target in frame.targets[1:]:
+            marker_distance = math.hypot(target.x - frame.targets[0].x, target.y - frame.targets[0].y)
+            if marker_distance <= outer:
+                outer_entries.setdefault(target.code, tick)
+            if marker_distance <= inner:
+                inner_entries.setdefault(target.code, tick)
         distance = min(math.hypot(t.x - frame.targets[0].x, t.y - frame.targets[0].y)
                        for t in frame.targets[1:])
         assert info["referenceDistanceM"] == pytest.approx(distance)
         index = info["stageIndex"]
+        if index == 2 and not adapter.base.range_guard_displayed:
+            assert adapter.base.range_guard_display_ticks == 0
         if index == 2 and adapter.base.range_guard_displayed:
             own = frame.targets[0]
             guard_inside_visual_ring |= all(
@@ -290,12 +306,16 @@ def test_strike_preset_display_waits_for_both_reference_ring_entries(requests, o
             else:
                 assert previous is not None
                 assert previous <= (outer if index == 2 else inner)
-        if index == 2 and not paused:
+            if index == 3:
+                assert adapter.base.range_guard_display_ticks >= RANGE_GUARD_DISPLAY_STEPS
+        if index == 2 and adapter.base.range_guard_displayed and not paused:
+            displayed_ticks = adapter.base.range_guard_display_ticks
             adapter.set_mission_active(False)
             for _ in range(5):
                 held = adapter.step()
                 assert held.metrics["enemyIntent"]["stageIndex"] == 2
                 assert [(t.x, t.y) for t in held.targets] == [(t.x, t.y) for t in frame.targets]
+                assert adapter.base.range_guard_display_ticks == displayed_ticks
             adapter.set_mission_active(True)
             paused = True
         if index == 3:
@@ -310,6 +330,11 @@ def test_strike_preset_display_waits_for_both_reference_ring_entries(requests, o
                     assert [(t.x, t.y) for t in held.targets] == positions
                 adapter.set_mission_active(True)
             loop_positions.append(np.array(positions[1:]) - positions[0])
+            headings = np.array([target.heading for target in frame.targets[1:]])
+            if loop_headings is not None:
+                turns = (headings - loop_headings + 180.) % 360. - 180.
+                assert np.all(np.abs(turns) <= 4. + 1e-7)
+            loop_headings = headings
             if tick - continuous_since >= 1200:
                 break
         previous = distance
@@ -318,18 +343,52 @@ def test_strike_preset_display_waits_for_both_reference_ring_entries(requests, o
     assert continuous_since is not None and not info["responseComplete"]
     assert adapter.base.controller.action == "converge"
     assert revealed
-    if (outer, inner) == (180, 90):
+    if (outer, inner) == (210, 90):
         assert guard_inside_visual_ring
+        assert len(outer_entries) == len(inner_entries) == 2
+        assert len(set(outer_entries.values())) == len(set(inner_entries.values())) == 2
         # The default display keeps both models moving well past the original
         # finite animation, measured relative to the protected display model.
-        radii = np.linalg.norm(np.array(loop_positions[-250:]), axis=2)
+        actual = np.array(loop_positions[-500:])
+        radii = np.linalg.norm(actual, axis=2)
         assert np.all(np.ptp(radii, axis=0) > .2)
+        axes = adapter.base.path[-1] - adapter.base.range_endpoint
+        axes /= np.linalg.norm(axes, axis=1)[:, None]
+        lateral = np.column_stack((-axes[:, 1], axes[:, 0]))
+        sideways = np.sum(actual * lateral[None, :, :], axis=2)
+        assert np.all(np.ptp(sideways, axis=0) > .2)
     for index in (1, 2):
         assert all(math.dist(start, end) > 0.2
                    for start, end in zip(first_positions[index], last_positions[index]))
     assert isinstance(info["finalFormationReady"], bool)
     assert info["stages"] == ["MODE_CRUISE", "MODE_ARC_FORMATION", "MODE_COOP_CONVERGE"]
     assert len(requests) == 1
+
+
+def test_strike_display_curves_are_closed_and_do_not_reverse(requests):
+    adapter = build_adapter("ESCORT_GUARD", 417, config("PRESET_09")).base
+    step = adapter._range_animation_step() * RANGE_LOOP_MOTION_FRACTION
+    periods = adapter._range_loop_periods(step)
+    samples = []
+    for tick in range(max(periods) + 1):
+        adapter.stage_ticks = tick
+        samples.append(adapter._range_loop_goal(step))
+    samples = np.array(samples)
+    for index, ticks in enumerate(periods):
+        points = samples[:ticks + 1, index]
+        np.testing.assert_allclose(points[0], points[-1], atol=1e-8)
+        displacements = np.diff(points, axis=0)
+        speeds = np.linalg.norm(displacements, axis=1)
+        assert np.all(speeds > 0.) and np.max(speeds) <= step + 1e-8
+        widths = np.linalg.svd(points - points.mean(axis=0), compute_uv=False)
+        assert widths[1] > .2 * widths[0]
+        directions = displacements / speeds[:, None]
+        next_directions = np.roll(directions, -1, axis=0)
+        assert np.all(np.sum(directions * next_directions, axis=1) > .98)
+        # Unlike an ellipse, the illustrated path includes turns of both signs.
+        turns = directions[:, 0] * next_directions[:, 1] - directions[:, 1] * next_directions[:, 0]
+        assert np.count_nonzero(turns > 1e-5) > ticks * .05
+        assert np.count_nonzero(turns < -1e-5) > ticks * .05
 
 
 def test_strike_continuous_display_does_not_complete_at_a_ready_pose(requests):

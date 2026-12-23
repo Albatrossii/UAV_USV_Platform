@@ -1004,7 +1004,7 @@ describe('VirtualFleetConfigView minimal simulation interface', () => {
     })
     await preset.setValue('PRESET_09')
     expect(setup.buildAlgorithmPrepareConfig([]).enemyIntent).toMatchObject({
-      referenceRings: { outerM: 180, innerM: 90 },
+      referenceRings: { outerM: 210, innerM: 90 },
     })
     await preset.setValue('PRESET_08')
     expect(setup.buildAlgorithmPrepareConfig([]).enemyIntent).toMatchObject({
@@ -1022,13 +1022,13 @@ describe('VirtualFleetConfigView minimal simulation interface', () => {
     const sample = frame(1)
     sample.algorithmCode = 'ESCORT_GUARD'
     sample.metrics.enemyIntent = { enabled: true, model: 'double_99', rangeReplay: true,
-      status: 'WAITING', scenario: 'PRESET_09', referenceRings: { outerM: 180, innerM: 90 } }
+      status: 'WAITING', scenario: 'PRESET_09', referenceRings: { outerM: 210, innerM: 90 } }
     setup.currentAlgorithmFrame = sample
     await flushPromises()
-    expect(postToUnity).toHaveBeenCalledWith('referenceRings', expect.objectContaining({ outerM: 180, innerM: 90 }))
-    expect((wrapper.get('.vf-ring-legend .outer input').element as HTMLInputElement).value).toBe('180')
+    expect(postToUnity).toHaveBeenCalledWith('referenceRings', expect.objectContaining({ outerM: 210, innerM: 90 }))
+    expect((wrapper.get('.vf-ring-legend .outer input').element as HTMLInputElement).value).toBe('210')
     expect(setup.buildAlgorithmPrepareConfig([]).enemyIntent).toMatchObject({
-      referenceRings: { outerM: 180, innerM: 90 },
+      referenceRings: { outerM: 210, innerM: 90 },
     })
   })
 
