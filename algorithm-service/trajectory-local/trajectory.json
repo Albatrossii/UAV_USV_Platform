@@ -1,0 +1,6 @@
+{
+  "checkpoint": "model.pt",
+  "samples_csv": "samples.csv",
+  "synthetic": true,
+  "local_labels": "../config/local_labels.json"
+}
