@@ -5,7 +5,7 @@ import math
 import numpy as np
 
 from app.adapters.command_escort import CommandEscortAdapter
-from app.capture.canonical_ring import RingMember, build_canonical_slots
+from app.capture.canonical_ring import RingMember, build_canonical_slots, ring_radius
 from app.navigation.safety import SceneSafetyFilter
 
 
@@ -22,27 +22,38 @@ class DisplayFormation:
     and applies its joint hull-clearance filter after each step.
     """
 
-    def __init__(self, sim, scale=CommandEscortAdapter.scale):
+    def __init__(self, sim, scale=CommandEscortAdapter.scale, paired_display_radius=None):
         self.sim = sim
         self.scale = scale
         self._target_gap = SceneSafetyFilter().required_separation("USV", "THREAT_TARGET") / scale + 0.2
+        self._paired_display_radius = (sim.guard_arc_radius if paired_display_radius is None
+                                       else paired_display_radius)
         self.action = None
         self._next_ring = False
+        self._paired_ring_display = False
+
+    @property
+    def animation_finished(self):
+        return (self.action is not None and not self._next_ring
+                and (self.action == "hold" or self._fraction >= 1.))
 
     @property
     def ready(self):
         # Always evaluate the executed poses, including the last safety corrections.
-        return self.action is not None and not self._next_ring and all(
+        return self.animation_finished and all(
             math.dist(p.position, p.goal) <= 0.15 for p in self.sim.platforms
-        ) and (self.action == "hold" or self._fraction >= 1.)
+        )
 
     def _midpoint(self):
         return (self.sim.threats[0].position[:2] + self.sim.threats[1].position[:2]) / 2
 
     def _center(self):
+        if self._paired_ring_display and self.action == "converge":
+            markers = np.array([task.position[:2] for task in self.sim.threats])
+            return markers[self._guard_display_groups]
         return self._midpoint() if self.action == "converge" else self.sim.own_position[:2]
 
-    def _targets(self, positions):
+    def _targets(self, positions, follow_virtual_reference=False):
         sim = self.sim
         own = sim.own_position[:2]
         if self.action == "escort":
@@ -53,6 +64,40 @@ class DisplayFormation:
             choices = (np.roll(slots, k, axis=0) for k in range(len(slots)))
             goals = np.empty_like(positions)
             goals[order] = min(choices, key=lambda s: np.sum((s - positions[order]) ** 2))
+            return goals
+
+        if self.action == "guard" and follow_virtual_reference:
+            # Two three-slot visual arcs for the authored two-track replay.
+            # The slots follow the display markers independently, while the
+            # existing angular order keeps the fleet's animation continuous.
+            self._guard_display_axes = _angles(np.array([
+                task.position[:2] - own for task in sim.threats]))
+            half_angle = min(sim.guard_arc_half_angle, math.radians(24))
+            angles = self._guard_display_axes[:, None] + np.array([-half_angle, 0., half_angle])
+            angles = angles.ravel()
+            slots = own + self._paired_display_radius * np.column_stack((np.cos(angles), np.sin(angles)))
+            heading = math.atan2(sim.forward[1], sim.forward[0])
+            order = np.argsort(_wrap(_angles(positions - own) - heading))
+            slot_order = np.argsort(_wrap(angles - heading))
+            self._guard_display_groups = np.empty(len(positions), dtype=int)
+            self._guard_display_groups[order] = slot_order // 3
+            goals = np.empty_like(positions)
+            goals[order] = slots[slot_order]
+            return goals
+
+        if self.action == "converge" and self._paired_ring_display:
+            # Finish the authored two-track illustration with two separate
+            # three-slot visual rings, retaining the previous display groups.
+            goals = np.empty_like(positions)
+            radius = ring_radius(3) / self.scale
+            offsets = np.array([-math.tau / 3, 0., math.tau / 3])
+            for index, task in enumerate(sim.threats):
+                center = task.position[:2]
+                members = np.flatnonzero(self._guard_display_groups == index)
+                heading = self._guard_display_axes[index]
+                order = members[np.argsort(_wrap(_angles(positions[members] - center) - heading))]
+                angles = heading + offsets
+                goals[order] = center + radius * np.column_stack((np.cos(angles), np.sin(angles)))
             return goals
 
         midpoint = self._midpoint()
@@ -87,12 +132,13 @@ class DisplayFormation:
         goals[order] = slots
         return goals
 
-    def _plan(self, action):
+    def _plan(self, action, follow_virtual_reference=False):
         self.action = action
+        self._paired_ring_display = action == "converge" and follow_virtual_reference
         sim = self.sim
         current = np.array([p.position[:2] for p in sim.platforms])
         center = self._center()
-        start, end = current - center, self._targets(current) - center
+        start, end = current - center, self._targets(current, follow_virtual_reference) - center
         self._angles = _angles(start)
         self._delta = _wrap(_angles(end) - self._angles)
         self._r0 = np.linalg.norm(start, axis=1)
@@ -106,7 +152,7 @@ class DisplayFormation:
         self._rotation = 0.
         self._previous = current
 
-    def step(self, action):
+    def step(self, action, *, allow_display_transition=False, follow_virtual_reference=False):
         if action not in {"escort", "guard", "converge", "hold"}:
             raise ValueError("INVALID_DISPLAY_FORMATION")
         sim = self.sim
@@ -122,18 +168,27 @@ class DisplayFormation:
         # A direct request for the ring first brings the fleet onto the arc.
         if action == "converge" and self.action != action:
             self._next_ring = False
-            if self.action != "guard" or not self.ready:
+            if self.action != "guard" or (not self.ready and not allow_display_transition):
                 self._next_ring = True
                 action = "guard"
         else:
             self._next_ring = False
         if action != self.action:
-            self._plan(action)
+            self._plan(action, follow_virtual_reference)
 
         self._fraction = min(1., self._fraction + 1. / self._ticks)
         if action == "escort" and self._fraction >= 1.:
             # Keep the escort visible when the reference vessel is stationary.
             self._rotation += 0.5 * min(p.max_speed for p in sim.platforms) * sim.dt / sim.ring_radius
+        elif action == "guard" and follow_virtual_reference:
+            # Retain each three-slot illustration and rotate it with its own
+            # display marker. Keep its last angle if the marker coincides
+            # with the reference ship.
+            references = np.array([task.position[:2] - self._center() for task in sim.threats])
+            valid = np.linalg.norm(references, axis=1) > 1e-8
+            rotation = _wrap(_angles(references) - self._guard_display_axes)
+            groups = self._guard_display_groups
+            self._rotation = np.where(valid[groups], rotation[groups], self._rotation)
         radii = self._r0 + self._fraction * (self._r1 - self._r0)
         angles = self._angles + self._fraction * self._delta + self._rotation
         goals = self._center() + radii[:, None] * np.column_stack((np.cos(angles), np.sin(angles)))

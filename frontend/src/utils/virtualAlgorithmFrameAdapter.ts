@@ -92,6 +92,7 @@ function trajectoryHud(frame: AlgorithmRuntimeFrame): TrajectoryHud | undefined 
 // frame lets the renderer recover even if the first frame was coalesced.
 export function usesResponseOverview(frame: AlgorithmRuntimeFrame) {
   const intent = frame.metrics?.enemyIntent as Record<string, unknown> | undefined
+  if (intent?.rangeReplay === true) return false
   if (intent?.model === 'double_99') {
     return intent.enabled === true && ['WAITING', 'OBSERVING', 'CLASSIFYING', 'RECOGNIZED'].includes(String(intent.status))
   }

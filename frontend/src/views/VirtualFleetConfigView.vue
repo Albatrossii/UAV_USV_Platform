@@ -247,6 +247,12 @@ const commandTargetCount = ref(restoredRuntime?.currentAlgorithmFrame?.metrics?.
 const restoredForwardScout = restoredRuntime?.currentAlgorithmFrame?.metrics?.forwardScout as ForwardScoutMetrics | undefined
 const forwardScoutEnabled = ref(restoredForwardScout?.enabled === true)
 const restoredEnemyIntent = restoredRuntime?.currentAlgorithmFrame?.metrics?.enemyIntent as Record<string, unknown> | undefined
+const restoredReferenceRings = restoredEnemyIntent?.referenceRings as { outerM?: number, innerM?: number } | undefined
+const ringRadius = reactive({
+  outer: restoredReferenceRings?.outerM ?? 168,
+  inner: restoredReferenceRings?.innerM ?? 32,
+})
+const ringDraft = reactive<Record<'inner' | 'outer', number | string>>({ ...ringRadius })
 // File contents stay out of browser storage. A live recovered run already owns its input.
 const restoredImportRunId = restoredIntentLocked && restoredEnemyIntent?.source === 'IMPORTED_REPLAY'
   ? restoredRuntime?.state.runId : undefined
@@ -274,6 +280,24 @@ const enemyIntentConfig = ref<EnemyIntentConfig>(openTrajectory
   scenario: isIntentScenario(restoredEnemyIntent?.scenario) ? restoredEnemyIntent.scenario : 'random',
   trajectorySource: restoredEnemyIntent?.trajectorySource === 'sensor' ? 'sensor' : 'preset',
 })
+const strikeReferencePreset = computed(() => enemyIntentConfig.value.enabled
+  && enemyIntentConfig.value.scenario === 'PRESET_09'
+  && enemyIntentConfig.value.trajectorySource !== 'sensor'
+  && !enemyIntentConfig.value.importedTrajectory)
+const ringValues = {
+  regular: { outer: 168, inner: 32 },
+  strike: { outer: 180, inner: 90 },
+}
+if (restoredIntentLocked && restoredReferenceRings) {
+  ringValues[strikeReferencePreset.value ? 'strike' : 'regular'] = { ...ringRadius }
+}
+watch(strikeReferencePreset, (strike, previous) => {
+  if (previous !== undefined) {
+    ringValues[previous ? 'strike' : 'regular'] = { ...ringRadius }
+  }
+  Object.assign(ringRadius, ringValues[strike ? 'strike' : 'regular'])
+  Object.assign(ringDraft, ringRadius)
+}, { immediate: true, flush: 'sync' })
 const intentPanel = ref<HTMLElement>()
 const intentLabels = shallowRef<Labels>()
 const labelsFailed = ref(false)
@@ -294,6 +318,9 @@ function matchesIntentConfig(frame: AlgorithmRuntimeFrame) {
   return intent?.enabled === true && intent.model === 'double_99' && intent.source === source
     && intent.mode === config.mode && intent.scenario === config.scenario
     && intent.trajectorySource === config.trajectorySource
+    && (intent.rangeReplay !== true
+      || ((intent.referenceRings as typeof restoredReferenceRings)?.outerM === ringRadius.outer
+        && (intent.referenceRings as typeof restoredReferenceRings)?.innerM === ringRadius.inner))
 }
 
 const enemyTrajectoryNeedsReload = computed(() => {
@@ -738,10 +765,20 @@ const trajectoryTask = computed(() => {
       const stage = intentStageName(intent, intentLabels.value)
         || intentDisplay(intentLabels.value, 'stage_display_zh', stages[index - 1])
       if (intent.operatorOverride) return { phase: '队形演示已取消', detail: '人工接管', progress }
-      if (intent.responseComplete) return { phase: '队形演示已完成', detail: stage, progress }
+      if (intent.responseComplete) return {
+        phase: '队形演示已完成',
+        detail: intent.finalFormationReady === false ? '部分设备位置受安全间距限制' : stage,
+        progress,
+      }
       if (!intent.responseActive) {
         const detail = intent.mode === 'manual' ? '等待确认演示' : '正在准备队形演示'
         return { phase: '识别完成', detail, progress }
+      }
+      if (!paused && intent.continuousDisplay === true) {
+        return { phase: '队形演示', detail: '持续演示 · 目标慢速运动', progress }
+      }
+      if (!paused && intent.rangeReplay === true && index === 3 && intent.finalFormationReady === false) {
+        return { phase: '队形演示', detail: '等待设备就位 · 部分设备位置受安全间距限制', progress }
       }
       const detail = paused ? ['演示已暂停', stage].filter(Boolean).join(' · ')
         : stage ? `正在演示 · ${stage}` : '正在演示队形'
@@ -1052,6 +1089,9 @@ function restoreLatestPose() {
   if (latestPoseBatch) {
     // Recovery snapshots from older builds have no camera cue.
     const frame = currentAlgorithmFrame.value
+    if (frame?.runId === latestPoseBatch.runId && intentState.value?.rangeReplay === true) {
+      latestPoseBatch = { ...latestPoseBatch, responseOverview: false }
+    }
     if (frame && latestPoseBatch.responseOverview == null && frame.runId === latestPoseBatch.runId
       && frame.sequence === latestPoseBatch.sequence && usesResponseOverview(frame)) {
       latestPoseBatch = { ...latestPoseBatch, responseOverview: true }
@@ -1550,6 +1590,7 @@ function buildAlgorithmPrepareConfig(initialPoses: ScenarioInitialPose[]) {
         scenario: enemyIntentConfig.value.scenario, trajectorySource: enemyIntentConfig.value.trajectorySource,
         importedTrajectory: selectedEnemyTrajectory.value,
         excludedSessionIds: [...replaySessionHistory.value],
+        referenceRings: { outerM: ringRadius.outer, innerM: ringRadius.inner },
       } : undefined,
     ...(forwardScoutActive.value ? { forwardScout: true } : {}),
     singleDeviceControlEnabled: isSingleDeviceAlgorithm.value,
@@ -2068,10 +2109,6 @@ const cameraControlsReady = computed(() => unityReady.value && !scenarioLoading.
 const escortRanges = ref(true)
 const ringMaster = ref(true)
 const ringVisible = reactive({ outer: true, inner: true })
-// Display metres. The two synthetic convergence examples span radii of 31–32 m.
-const ringRadius = reactive({ outer: 168, inner: 32 })
-// Keep a partially typed radius across incoming pose frames until the edit is committed.
-const ringDraft = reactive<Record<'inner' | 'outer', number | string>>({ ...ringRadius })
 const ringKeys = ['outer', 'inner'] as const
 const ringNames = computed(() => ({
   toggle: intentLabels.value?.ui_zh?.range_rings_toggle?.trim() || '范围参考圈',
@@ -2080,7 +2117,8 @@ const ringNames = computed(() => ({
 }))
 function changeRingRadius(key: typeof ringKeys[number], event: Event) {
   const input = event.target as HTMLInputElement
-  if (input.validity.valid && Number.isFinite(input.valueAsNumber)) ringRadius[key] = input.valueAsNumber
+  if (!(sceneLocked.value && intentState.value?.rangeReplay === true)
+    && input.validity.valid && Number.isFinite(input.valueAsNumber)) ringRadius[key] = input.valueAsNumber
   ringDraft[key] = ringRadius[key]
   input.value = String(ringRadius[key])
 }
@@ -2656,7 +2694,7 @@ watch((): WorkspaceHeaderState => ({
                   @click="ringVisible[key] = !ringVisible[key]">{{ ringNames[key] }}</button>
                 <input type="number" v-model="ringDraft[key]" :aria-label="ringNames[key] + ' (m)'"
                   :min="key === 'outer' ? ringRadius.inner + 1 : 1" :max="key === 'outer' ? 1000 : ringRadius.outer - 1"
-                  step="1" :disabled="!ringMaster" @change="changeRingRadius(key, $event)"
+                  step="1" :disabled="!ringMaster || (sceneLocked && intentState?.rangeReplay === true)" @change="changeRingRadius(key, $event)"
                   @keydown.enter="($event.target as HTMLInputElement).blur()"> m
               </div>
             </div>

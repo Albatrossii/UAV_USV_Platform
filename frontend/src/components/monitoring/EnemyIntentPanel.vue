@@ -103,6 +103,7 @@ const responseProgress = computed(() => {
   if (responseComplete.value) return `已完成 · ${progress}`
   if (result.value?.operatorOverride) return `演示已取消 · ${progress}`
   if (awaitingOperator.value) return `${props.labels?.ui_zh?.waiting_response || '等待确认'} · ${progress}`
+  if (result.value?.continuousDisplay === true) return `持续演示 · ${progress}`
   return progress
 })
 const stages = ['编队准备', '轨迹观测', '模型判别', '策略响应']
@@ -163,6 +164,11 @@ const pipelineStage = computed(() => {
                 <small v-if="stage.state === 'current'">进行中</small>
               </li>
             </ol>
+            <small v-if="result?.finalFormationReady === false" class="enemy-intent-observation">
+              {{ responseComplete ? '演示已结束，部分队形位置受到仿真安全间距限制。'
+                : result.continuousDisplay === true ? '持续演示，部分队形位置受到仿真安全间距限制。'
+                  : '等待设备就位，部分队形位置受到仿真安全间距限制。' }}
+            </small>
           </template>
           <span v-else>{{ intentResponseLabel(result, labels) }}</span>
           <button v-if="awaitingOperator && result.class_id" type="button" class="confirm-response"

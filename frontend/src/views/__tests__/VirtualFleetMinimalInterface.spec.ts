@@ -213,6 +213,29 @@ describe('VirtualFleetConfigView minimal simulation interface', () => {
     expect(wrapper.find('[aria-label="全局视角"]').exists()).toBe(true)
   })
 
+  it('keeps the Unity viewport across preset formation stages', async () => {
+    const { wrapper, setup } = await createView()
+    setup.state.algorithm = 'ESCORT_GUARD'
+    setup.unityReady = true
+    setup.scenarioLoading = false
+    const preset = (sequence: number, stageIndex: number) => {
+      const sample = frame(sequence)
+      sample.algorithmCode = 'ESCORT_GUARD'
+      sample.metrics.enemyIntent = { enabled: true, model: 'double_99', rangeReplay: true,
+        status: 'RECOGNIZED', stageIndex, responseActive: true }
+      return sample
+    }
+    const viewport = wrapper.get('[data-simulation-viewport]').element
+    for (const stage of [1, 2, 3]) {
+      setup.currentAlgorithmFrame = preset(stage, stage)
+      await flushPromises()
+      expect(wrapper.get('[data-simulation-viewport]').element).toBe(viewport)
+      expect(viewport.querySelector('svg')).toBeNull()
+      expect(wrapper.find('[aria-label="俯视图"]').exists()).toBe(false)
+      expect(wrapper.find('[aria-label="全局视角"]').exists()).toBe(true)
+    }
+  })
+
   it('preserves the original algorithm display names and protocol codes', async () => {
     const { wrapper } = await createView()
     expect(wrapper.get('option[value="ESCORT_GUARD"]').text()).toBe('智能粒球仿真护航')
@@ -412,6 +435,16 @@ describe('VirtualFleetConfigView minimal simulation interface', () => {
         mission: 'PAUSED',
         intent: { ...recognized, stageIndex: 2, responseActive: true, stageName: '协同围捕' },
         text: ['队形演示', '2/3', '演示已暂停 · 协同围捕'],
+      },
+      {
+        intent: { ...recognized, class_id: 'CLASS_09', rangeReplay: true, stageIndex: 3,
+          responseActive: true, responseComplete: false, finalFormationReady: false, stageName: '协同围捕' },
+        text: ['队形演示', '3/3', '等待设备就位 · 部分设备位置受安全间距限制'],
+      },
+      {
+        intent: { ...recognized, class_id: 'CLASS_09', rangeReplay: true, stageIndex: 3,
+          responseActive: true, responseComplete: false, continuousDisplay: true, stageName: '协同围捕' },
+        text: ['队形演示', '3/3', '持续演示 · 目标慢速运动'],
       },
       {
         intent: { ...recognized, stageIndex: 3, responseActive: true, responseComplete: true, stageName: '展示围捕结果' },
@@ -961,6 +994,42 @@ describe('VirtualFleetConfigView minimal simulation interface', () => {
     })
     expect(wrapper.get('option[value="PRESET_08"]').text()).toBe('样本八')
     expect(controlAlgorithmRun).not.toHaveBeenCalled()
+  })
+
+  it('uses the larger decorative reference circles only for the strike preset', async () => {
+    const { wrapper, setup } = await createView(false, true)
+    const preset = wrapper.get('[aria-label="预设轨迹选择"]')
+    expect(setup.buildAlgorithmPrepareConfig([]).enemyIntent).toMatchObject({
+      referenceRings: { outerM: 168, innerM: 32 },
+    })
+    await preset.setValue('PRESET_09')
+    expect(setup.buildAlgorithmPrepareConfig([]).enemyIntent).toMatchObject({
+      referenceRings: { outerM: 180, innerM: 90 },
+    })
+    await preset.setValue('PRESET_08')
+    expect(setup.buildAlgorithmPrepareConfig([]).enemyIntent).toMatchObject({
+      referenceRings: { outerM: 168, innerM: 32 },
+    })
+  })
+
+  it('displays the original preset reference circle in Unity', async () => {
+    const { wrapper, setup, postToUnity } = await createView(false, true)
+    await wrapper.get('[aria-label="预设轨迹选择"]').setValue('PRESET_09')
+    setup.state.runId = 7001
+    setup.scenarioReadyRunId = 7001
+    setup.scenarioLoading = false
+    setup.unityReady = true
+    const sample = frame(1)
+    sample.algorithmCode = 'ESCORT_GUARD'
+    sample.metrics.enemyIntent = { enabled: true, model: 'double_99', rangeReplay: true,
+      status: 'WAITING', scenario: 'PRESET_09', referenceRings: { outerM: 180, innerM: 90 } }
+    setup.currentAlgorithmFrame = sample
+    await flushPromises()
+    expect(postToUnity).toHaveBeenCalledWith('referenceRings', expect.objectContaining({ outerM: 180, innerM: 90 }))
+    expect((wrapper.get('.vf-ring-legend .outer input').element as HTMLInputElement).value).toBe('180')
+    expect(setup.buildAlgorithmPrepareConfig([]).enemyIntent).toMatchObject({
+      referenceRings: { outerM: 180, innerM: 90 },
+    })
   })
 
   it('requires regeneration after switching source and confirms the current predicted response only once', async () => {

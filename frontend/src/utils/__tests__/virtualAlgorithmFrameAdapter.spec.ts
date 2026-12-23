@@ -76,6 +76,17 @@ describe('original algorithm pose compatibility', () => {
     expect(adaptVirtualAlgorithmFrame(frame('GLOBAL_ENU')).payload.responseOverview).toBeUndefined()
   })
 
+  it('preserves preset replay poses without requesting the low-angle response overview', () => {
+    const input = frame('GLOBAL_ENU')
+    const original = adaptVirtualAlgorithmFrame(input).payload
+    input.metrics = { enemyIntent: { enabled: true, model: 'double_99', rangeReplay: true,
+      source: 'DATASET_REPLAY', status: 'RECOGNIZED', stageIndex: 2 } }
+    const response = adaptVirtualAlgorithmFrame(input).payload
+    expect(response.responseOverview).toBeUndefined()
+    expect(response.vehicles).toEqual(original.vehicles)
+    expect(response.targets).toEqual(original.targets)
+  })
+
   it('converts local ENU once and preserves run, frame and all target identities', () => {
     const input=frame('FLEET_LOCAL_ENU')
     const origin={ eastM: -360, northM: -285, upM: 0 }

@@ -28,6 +28,43 @@ function replayFrame(sequence: number, runId = 1, scenario = 'strike') {
 }
 afterEach(() => vi.useRealTimers())
 describe('enemy intent presentation', () => {
+  it('reports incomplete preset formation readiness in the existing trajectory panel', () => {
+    const sample = replayFrame(32, 1, 'PRESET_09')
+    Object.assign(sample.metrics.enemyIntent as object, {
+      model: 'double_99', rangeReplay: true, stageIndex: 2, class_id: 'CLASS_09',
+      responseActive: true, guardFormationReady: false,
+    })
+    const wrapper = mount(EnemyIntentTelemetry, { props: {
+      frame: sample, missionState: 'RUNNING', docked: true,
+    } })
+    expect(wrapper.findAll('[data-target-code]')).toHaveLength(2)
+    expect(wrapper.get('.formation-review-note').text()).toContain('尚未全部就位')
+    wrapper.unmount()
+  })
+  it('shows the actual final formation positions without hiding safety limits', async () => {
+    const sample = replayFrame(32, 1, 'PRESET_09')
+    sample.agents = [
+      { code: 'UAV-001', type: 'UAV', x: 85, y: -55, z: 18, heading: 0, role: 'HOLD', status: 'ACTIVE' },
+      { code: 'USV-001', type: 'USV', x: 120, y: -40, z: 0, heading: 0, role: 'HOLD', status: 'ACTIVE' },
+    ]
+    Object.assign(sample.metrics.enemyIntent as object, {
+      model: 'double_99', rangeReplay: true, class_id: 'CLASS_09', stageIndex: 3,
+      responseActive: true, responseComplete: false, finalFormationReady: false, continuousDisplay: true,
+    })
+    const wrapper = mount(EnemyIntentTelemetry, { props: { frame: sample, missionState: 'RUNNING', docked: true } })
+    expect(wrapper.get('svg').attributes('aria-label')).toBe('当前队形实际位置俯视图')
+    expect(wrapper.findAll('[data-formation-agent]')).toHaveLength(2)
+    expect(wrapper.findAll('[data-target-code]')).toHaveLength(2)
+    expect(wrapper.find('[data-track]').exists()).toBe(false)
+    expect(wrapper.get('.formation-review-note').text()).toContain('安全间距限制')
+    expect(wrapper.get('.intent-status').text()).toContain('持续队形演示')
+    expect(wrapper.get('.formation-review-note').text()).toContain('持续演示')
+    await wrapper.get('button[aria-pressed="true"]').trigger('click')
+    expect(wrapper.find('[data-formation-agent]').exists()).toBe(false)
+    expect(wrapper.find('[data-track]').exists()).toBe(true)
+    wrapper.unmount()
+  })
+
   it('keeps showing the simulation response after an imported track ends', () => {
     const sample = replayFrame(32)
     Object.assign(sample.metrics.enemyIntent as object, {

@@ -1,4 +1,6 @@
 """11-class observation and non-contact formation playback on the virtual fleet clock."""
+import math
+
 import numpy as np
 
 from app.adapters.command_escort import CommandEscortAdapter
@@ -6,6 +8,16 @@ from app.intent.display_formations import DisplayFormation
 from app.intent.trajectory_window import EXPECTED_CLASS, FORMATIONS, WINDOW, TrajectoryService, import_window, paired_rows
 from app.navigation.usv_return import NativeReturnPlanner
 from app.vendor.intent_20261117 import GBCSSFLA as scene
+
+
+RANGE_REPLAY_STAGES = ("MODE_CRUISE", "MODE_ARC_FORMATION", "MODE_COOP_CONVERGE")
+RANGE_REVEAL_STEPS = 100
+RANGE_ESCORT_DISPLAY_STEPS = 96
+# The strike storyboard uses larger decorative rings and a gentler animation pace.
+RANGE_REPLAY_RINGS = {"outerM": 180, "innerM": 90}
+RANGE_REPLAY_MOTION_FRACTION = .55
+RANGE_LOOP_MOTION_FRACTION = .5
+RANGE_LOOP_SPAN_M = 24.
 
 
 class TrajectoryScene(scene.EscortGuardSimulator):
@@ -19,8 +31,9 @@ class TrajectoryScene(scene.EscortGuardSimulator):
         self._sync_GBCSSFLA_environment()
 
     def _move_own_target(self):
-        # The reference ship is the fixed scene anchor during formation startup.
-        pass
+        advance = getattr(self, "advance_reference_display", None)
+        if advance is not None:
+            advance()
 
     def step(self):
         if self.paused:
@@ -29,6 +42,7 @@ class TrajectoryScene(scene.EscortGuardSimulator):
             super().step()
             return
         self.frame += 1
+        self._move_own_target()
         self.advance_demo()
         self._sync_GBCSSFLA_environment()
 
@@ -58,6 +72,20 @@ class TrajectoryEscortAdapter(CommandEscortAdapter):
         else:
             self.session_id, self.rows = self.service.preset(
                 self.scenario, opts.get("excludedSessionIds", []), config.get("seed"))
+        # Only the dedicated preset's virtual display track has the range-circle
+        # storyboard. Imported and simulated sensor windows retain their own playback.
+        self.range_replay = (self.source == "preset" and self.scenario == "PRESET_09"
+                             and self.session_id == "PRESET_09")
+        reference = opts.get("referenceRings", RANGE_REPLAY_RINGS if self.range_replay
+                             else {"outerM": 168, "innerM": 32})
+        if not isinstance(reference, dict):
+            raise ValueError("INVALID_REFERENCE_RINGS")
+        outer, inner = reference.get("outerM"), reference.get("innerM")
+        if (type(outer) not in (int, float) or type(inner) not in (int, float)
+                or not math.isfinite(outer) or not math.isfinite(inner)
+                or not 1 <= inner < outer <= 1000):
+            raise ValueError("INVALID_REFERENCE_RINGS")
+        self.reference_rings = {"outerM": outer, "innerM": inner}
         # Preserve source samples independently of scene alignment and playback.
         self.source_window = tuple(row.copy() for row in self.rows[:2 * WINDOW])
         self.status = "WAITING"
@@ -70,15 +98,32 @@ class TrajectoryEscortAdapter(CommandEscortAdapter):
         self.tick = 0
         self.stage_index = 0
         self.stage_ticks = 0
+        self.range_guard_displayed = False
+        self.range_final_formation_ready = None
+        self.reference_motion_ticks = 0
+        self.range_targets_revealed = False
+        self.range_intro_complete = False
         self.complete = False
         self.withdrawn = False
         self.action = ""
         super().__init__(run_id, {**config, "targetCount": 2})
         self.version = "double_99"
-        self.controller = DisplayFormation(self.sim)
+        display_radius = None
+        if self.range_replay:
+            display_radius = self.sim.guard_arc_radius
+            clearance = self.safety.required_separation("USV", "THREAT_TARGET") + 2.
+            if self.reference_rings["innerM"] <= display_radius * self.scale + clearance:
+                # In a narrower decorative scene, keep the paired display arcs
+                # beyond the marker animation's guard-stage interval. Otherwise
+                # a model on the axis can hold the marker at a safety boundary.
+                display_radius = (self.reference_rings["outerM"] + clearance) / self.scale
+        self.controller = DisplayFormation(self.sim, paired_display_radius=display_radius)
         self.sim.advance_demo = self._advance
         self.sim.escort_only = True
         self._place_tracks()
+        if self.range_replay:
+            self.range_water = NativeReturnPlanner(self.config) if self.berth_layout else None
+            self.sim.advance_reference_display = self._advance_reference_display
         self._clearance_satisfied = self._has_clearance(self._scene_bodies())
         if not self._clearance_satisfied:
             raise ValueError("INVALID_PAIR_PLACEMENT")
@@ -95,6 +140,9 @@ class TrajectoryEscortAdapter(CommandEscortAdapter):
             initial = np.array([origin + 11.5 * forward + sign * 1.6 * side for sign in (-1, 1)])
             route = np.array([initial, origin + (initial - origin) * .65])
             self.sample_ticks = np.arange(WINDOW) * 4
+        elif self.range_replay:
+            route = self._range_storyboard(origin, forward, side)
+            initial = self.range_entry_start
         else:
             # A common rotation, scale and translation keeps the recorded shape and
             # the end of the window in open water ahead of the protected ship.
@@ -132,12 +180,78 @@ class TrajectoryEscortAdapter(CommandEscortAdapter):
             self.sample_ticks = np.r_[0, np.cumsum(np.maximum(steps, 1).astype(int))]
         if self.berth_layout:
             water = NativeReturnPlanner(self.config)
-            tracks = (route - origin) * self.scale + self.scene_origin[:2]
+            display_route = (np.concatenate((self.range_entry_start[None], route, self.range_endpoint[None]))
+                             if self.range_replay else route)
+            tracks = (display_route - origin) * self.scale + self.scene_origin[:2]
             if any(not water.route_clear(a, b) for track in tracks.transpose(1, 0, 2)
                    for a, b in zip(track, track[1:])):
                 raise ValueError("INVALID_PAIR_PLACEMENT")
         for task, position in zip(sim.threats, initial):
             task.position[:2] = position
+
+    def _range_storyboard(self, origin, forward, side):
+        # Two independently authored straight display tracks. The left and
+        # right illustrations preserve their initial visual bearings instead
+        # of joining a common path at the center of the scene.
+        directions = np.array([forward - side, forward + side]) / math.sqrt(2.)
+        display_step = self._range_animation_step()
+        end_radius = self.reference_rings["outerM"] / self.scale + display_step * RANGE_ESCORT_DISPLAY_STEPS + .5
+        start_radius = end_radius + 1.5
+        self.range_entry_start = origin + (start_radius + 1.5) * directions
+        radii = np.linspace(start_radius, end_radius, WINDOW)
+        route = origin + radii[:, None, None] * directions
+        self.path = route
+        times = np.array([row["timestamp"] for row in self.source_window[::2]], float)
+        travel = np.linalg.norm(np.diff(route, axis=0), axis=2).max(axis=1)
+        steps = np.ceil(np.maximum(travel / display_step, np.diff(times) * 10))
+        if not np.isfinite(steps).all() or (steps > 1e7).any():
+            raise ValueError("INVALID_WINDOW")
+        self.sample_ticks = np.r_[0, np.cumsum(np.maximum(steps, 1).astype(int))]
+        clearance = self.safety.required_separation("ESCORT_TARGET", "THREAT_TARGET") + 1.
+        inner = self.reference_rings["innerM"]
+        if inner <= clearance:
+            raise ValueError("REFERENCE_RING_TOO_SMALL_FOR_DISPLAY")
+        radius = (inner + clearance) / 2
+        self.range_endpoint = origin + radius / self.scale * directions
+        return route
+
+    def _range_animation_step(self):
+        return self.sim.enemy_approach_speed * self.sim.dt * RANGE_REPLAY_MOTION_FRACTION
+
+    def _advance_reference_display(self):
+        # A slow translation of the finite virtual storyboard, along its initial
+        # scene axis. Every displayed track uses the same moving reference offset.
+        if self.complete or self.status in {"CANCELLED", "ERROR"}:
+            return
+        self.reference_motion_ticks += 1
+        sim = self.sim
+        distance = float(np.linalg.norm(sim.own_position[:2] - self.native_origin[:2]))
+        remaining = max(0., 120. / self.scale - distance)
+        shift = sim.forward * min(remaining, sim.cruise_speed * sim.dt * .25)
+        if self.range_water:
+            for position in (sim.own_position, *(task.position for task in sim.threats)):
+                start = self.to_scene(position)[:2]
+                end = start + shift * self.scale
+                if not self.range_water.route_clear(start, end):
+                    return
+        sim.own_position[:2] += shift
+        for task in sim.threats:
+            task.position[:2] += shift
+        if not self.range_targets_revealed:
+            self.range_targets_revealed = self.reference_motion_ticks >= RANGE_REVEAL_STEPS
+            return
+        if not self.range_intro_complete:
+            current = np.array([task.position[:2] for task in sim.threats])
+            delta = self.path[0] + self._reference_offset() - current
+            distance = float(np.linalg.norm(delta, axis=1).max())
+            step = self._range_animation_step() * .22
+            fraction = min(1., step / distance) if distance > 1e-8 else 1.
+            for task, point in zip(sim.threats, current + fraction * delta):
+                task.position[:2] = point
+            self.range_intro_complete = fraction >= 1.
+
+    def _reference_offset(self):
+        return self.sim.own_position[:2] - self.native_origin[:2]
 
     def _observe_motion(self):
         index = len(self.observations) // 2
@@ -149,6 +263,8 @@ class TrajectoryEscortAdapter(CommandEscortAdapter):
             duration = max(1, self.sample_ticks[index] - self.sample_ticks[begin])
             ratio = (self.tick - self.sample_ticks[begin]) / duration
             points = self.path[begin] + ratio * (self.path[index] - self.path[begin])
+            if self.range_replay:
+                points += self._reference_offset()
             for task, point in zip(self.sim.threats, points):
                 task.position[:2] = point
         self.sample_due = self.tick >= self.sample_ticks[index]
@@ -168,9 +284,54 @@ class TrajectoryEscortAdapter(CommandEscortAdapter):
         if index + 1 == WINDOW:
             self.status = "CLASSIFYING"
 
+    def _range_display_active(self):
+        return self.range_replay and self.result.get("class_id") == "CLASS_09"
+
+    def _range_loop_goal(self, step):
+        # A repeating illustration along the two previously validated display
+        # segments. The two clocks have different periods for visual variety.
+        track = self.path[-1] - self.range_endpoint
+        lengths = np.linalg.norm(track, axis=1)
+        spans = np.minimum(lengths, RANGE_LOOP_SPAN_M / self.scale)
+        period = max(2, math.ceil(math.pi * spans.max() / step))
+        periods = np.array([period, math.ceil(period * 1.25)])
+        phase = math.tau * (self.stage_ticks % periods) / periods
+        distances = spans * (1. - np.cos(phase)) / 2.
+        return self.range_endpoint + (distances / lengths)[:, None] * track
+
+    def _advance_range_display(self):
+        # This is a fixed animation clip for virtual models, not a navigation command.
+        if (self.stage_index == 2 and self.controller.action == "guard"
+                and self.controller.animation_finished and self._clearance_satisfied):
+            self.range_guard_displayed = True
+        step = self._range_animation_step()
+        target = self.range_endpoint
+        if self.stage_index == 3:
+            step *= RANGE_LOOP_MOTION_FRACTION
+            target = self._range_loop_goal(step)
+        current = np.array([task.position[:2] for task in self.sim.threats])
+        delta = target + self._reference_offset() - current
+        distance = float(np.linalg.norm(delta, axis=1).max())
+        if distance > 1e-8:
+            fraction = min(1., step / distance)
+            for task, point in zip(self.sim.threats, current + fraction * delta):
+                task.position[:2] = point
+        self.controller.step(("escort", "guard", "converge")[self.stage_index - 1],
+                             allow_display_transition=self.range_guard_displayed,
+                             follow_virtual_reference=self.stage_index in (2, 3))
+        self.stage_ticks += 1
+
+    def _display_stages(self):
+        return list(RANGE_REPLAY_STAGES) if self._range_display_active() else self.result.get("stages", [])
+
     def _advance(self):
         if self.status in ("WAITING", "OBSERVING"):
+            if self.range_replay and not self.range_intro_complete:
+                self.controller.step("escort")
+                return
             self.status = "OBSERVING"
+            if self.range_replay:
+                self.controller.step("escort")
             self._observe_motion()
             return
         if self.status == "CLASSIFYING":
@@ -184,6 +345,8 @@ class TrajectoryEscortAdapter(CommandEscortAdapter):
             # Only the simulation clock advances this transition.
             self.classification_ticks += 1
             if self.classification_ticks < 32:
+                if self.range_replay:
+                    self.controller.step("escort")
                 return
             self.result = self.pending_result
             self.pending_result = None
@@ -191,7 +354,16 @@ class TrajectoryEscortAdapter(CommandEscortAdapter):
             self.status = "RECOGNIZED"
             if self.mode == "automatic":
                 self.stage_index = 1
-        if not self.stage_index or self.complete:
+        if not self.stage_index:
+            if self.range_replay and self.status == "RECOGNIZED":
+                self.controller.step("escort")
+            return
+        if self.complete:
+            if self._range_display_active() and self.controller.action != "hold":
+                self.controller.step("hold")
+            return
+        if self._range_display_active():
+            self._advance_range_display()
             return
         token = self.result["stages"][self.stage_index - 1]
         # Stage 2 uses the class-specific formation even for observation/avoidance
@@ -249,6 +421,25 @@ class TrajectoryEscortAdapter(CommandEscortAdapter):
             "responseComplete": self.complete, "replayEnded": count == WINDOW,
             **self.result,
         }
+        if self.range_replay:
+            if not self.range_targets_revealed:
+                for target in frame.targets[1:]:
+                    target.visible = False
+                frame.metrics["visibleThreatCount"] = 0
+            own = frame.targets[0]
+            distance = min(math.hypot(target.x - own.x, target.y - own.y)
+                           for target in frame.targets[1:])
+            info.update(referenceRings=self.reference_rings, rangeReplay=True,
+                        referenceDistanceM=distance, referenceMotionTicks=self.reference_motion_ticks,
+                        replayTargetsVisible=self.range_targets_revealed)
+        if self._range_display_active():
+            info.update(stages=self._display_stages(), classifiedStages=self.result["stages"])
+            if self.stage_index == 2:
+                info["guardFormationReady"] = self.controller.ready
+            if self.stage_index == 3:
+                info["continuousDisplay"] = True
+            if self.range_final_formation_ready is not None:
+                info["finalFormationReady"] = self.range_final_formation_ready
         if self.session_id in EXPECTED_CLASS:
             info["expected_class_id"] = EXPECTED_CLASS[self.session_id]
             if self.result:
@@ -260,7 +451,7 @@ class TrajectoryEscortAdapter(CommandEscortAdapter):
             info.update(intent=key, intentName=label(key, "class_display_zh"),
                         responseName=label("formation_" + self.action))
         if self.stage_index:
-            token = self.result["stages"][self.stage_index - 1]
+            token = self._display_stages()[self.stage_index - 1]
             info.update(stage=token, stageName=label(token, "stage_display_zh"))
         frame.phase = status_name
         if self.status == "OBSERVING":
@@ -275,6 +466,9 @@ class TrajectoryEscortAdapter(CommandEscortAdapter):
         if self.sample_due:
             self._record(frame)
         self._publish(frame)
+        if self._range_display_active():
+            self._advance_range_stage(frame)
+            return frame
         # Advance only after publishing a final, physically settled frame for
         # this stage. A paused run cannot use wall time to skip a formation.
         if (self.stage_index and not self.complete and self.mission_active and not self.unavailable
@@ -285,3 +479,23 @@ class TrajectoryEscortAdapter(CommandEscortAdapter):
                 self.stage_index += 1
                 self.stage_ticks = 0
         return frame
+
+    def _advance_range_stage(self, frame):
+        if not self.stage_index or self.complete or not self.mission_active or self.unavailable:
+            return
+        if not self._clearance_satisfied:
+            return
+        # Read only the published positions of the preset's virtual scene.
+        distance = frame.metrics["enemyIntent"]["referenceDistanceM"]
+        if self.stage_index == 1 and distance <= self.reference_rings["outerM"]:
+            self.stage_index = 2
+            self.stage_ticks = 0
+        elif (self.stage_index == 2 and distance <= self.reference_rings["innerM"]
+              and self.range_guard_displayed and self.stage_ticks >= 48):
+            self.stage_index = 3
+            self.stage_ticks = 0
+        elif (self.stage_index == 3 and self.stage_ticks >= 48
+              and self.controller.action == "converge" and self.controller.animation_finished):
+            # Readiness describes the rendered pose; the repeating display
+            # stays active until the operator stops or withdraws it.
+            self.range_final_formation_ready = self.controller.ready
