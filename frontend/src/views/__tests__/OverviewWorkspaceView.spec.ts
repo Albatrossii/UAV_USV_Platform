@@ -240,27 +240,24 @@ describe('OverviewWorkspaceView shared outer shell', () => {
     expect(header.text()).toContain('独立仿真 WebGL · OFFLINE')
   })
 
-  it('shares the expanded navigation preference across workspaces without remounting content', async () => {
+  it('starts collapsed despite a legacy preference and shares toggles without remounting content', async () => {
     localStorage.setItem(SIDEBAR_STORAGE_KEY, 'false')
     const { wrapper, router } = await createWorkspace('/?workspace=simulation')
     const layout = wrapper.getComponent(ConsoleLayout)
     const originalNavigation = wrapper.get('[aria-label="主导航"]').element
-    expect(layout.classes()).not.toContain('sidebar-collapsed')
-    expect(wrapper.get('button[aria-label="折叠菜单"]').exists()).toBe(true)
-
-    await wrapper.get('.console-sidebar-toggle').trigger('click')
     expect(layout.classes()).toContain('sidebar-collapsed')
-    expect(localStorage.getItem(SIDEBAR_STORAGE_KEY)).toBe('true')
+    await wrapper.get('button[aria-label="展开菜单"]').trigger('click')
+    expect(layout.classes()).not.toContain('sidebar-collapsed')
     await router.push('/')
     await flushPromises()
     expect(wrapper.getComponent(ConsoleLayout).vm.$.uid).toBe(layout.vm.$.uid)
-    expect(layout.classes()).toContain('sidebar-collapsed')
+    expect(layout.classes()).not.toContain('sidebar-collapsed')
     expect(wrapper.get('[aria-label="主导航"]').element).toBe(originalNavigation)
 
-    await wrapper.get('button[aria-label="展开菜单"]').trigger('click')
+    await wrapper.get('button[aria-label="折叠菜单"]').trigger('click')
     await router.push('/?workspace=simulation')
     await flushPromises()
-    expect(layout.classes()).not.toContain('sidebar-collapsed')
+    expect(layout.classes()).toContain('sidebar-collapsed')
     expect(localStorage.getItem(SIDEBAR_STORAGE_KEY)).toBe('false')
     expect(wrapper.findAll('.console-nav-label').map(label => label.text())).toEqual([
       '系统总览', '协同态势', '地面站', '光电视觉', '态势感知', '雷达态势', '设备管理',

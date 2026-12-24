@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { nextTick, onBeforeUnmount, ref, useId, watch } from 'vue'
+import { computed, nextTick, onBeforeUnmount, useId } from 'vue'
 import {
   Activity,
   Boxes,
@@ -18,6 +18,7 @@ import { useRouter } from 'vue-router'
 
 import { useAuthStore } from '@/stores/auth'
 import { useMonitoringStore } from '@/stores/monitoring'
+import { useNavigationStore } from '@/stores/navigation'
 
 const props = withDefaults(defineProps<{
   title: string
@@ -33,39 +34,21 @@ const props = withDefaults(defineProps<{
   immersive: false,
   hideSidebar: false,
   collapsibleSidebar: true,
-  defaultSidebarCollapsed: false,
+  defaultSidebarCollapsed: true,
   workspaceNavigation: false,
 })
 
-const SIDEBAR_STORAGE_KEY = 'uav-usv:sidebar-collapsed'
 const router = useRouter()
 const authStore = useAuthStore()
 const monitoringStore = useMonitoringStore()
-
-function readSidebarPreference() {
-  if (!props.collapsibleSidebar || typeof window === 'undefined') return false
-  try {
-    const stored = window.localStorage.getItem(SIDEBAR_STORAGE_KEY)
-    return stored === null ? props.defaultSidebarCollapsed : stored === 'true'
-  } catch {
-    return props.defaultSidebarCollapsed
-  }
-}
-
-const sidebarCollapsed = ref(readSidebarPreference())
+const navigation = useNavigationStore()
+const sidebarCollapsed = computed(() =>
+  props.collapsibleSidebar && (navigation.sidebarCollapsed ?? props.defaultSidebarCollapsed),
+)
 const navigationId = useId()
 let sidebarTransitionTimer: number | null = null
 let sidebarTransitionActive = false
 let disposed = false
-
-watch(sidebarCollapsed, (collapsed) => {
-  if (typeof window === 'undefined') return
-  try {
-    window.localStorage.setItem(SIDEBAR_STORAGE_KEY, String(collapsed))
-  } catch {
-    // The layout still works when browser storage is unavailable.
-  }
-})
 
 async function toggleSidebar() {
   if (!props.collapsibleSidebar) return
@@ -73,7 +56,7 @@ async function toggleSidebar() {
     sidebarTransitionActive = true
     window.dispatchEvent(new CustomEvent('uav-usv:viewport-transition-start'))
   }
-  sidebarCollapsed.value = !sidebarCollapsed.value
+  navigation.sidebarCollapsed = !sidebarCollapsed.value
   await nextTick()
   if (disposed) return
   if (sidebarTransitionTimer !== null) window.clearTimeout(sidebarTransitionTimer)

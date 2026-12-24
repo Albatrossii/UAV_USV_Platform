@@ -5,9 +5,7 @@ import { createMemoryHistory, createRouter } from 'vue-router'
 
 import ConsoleLayout from '@/components/layout/ConsoleLayout.vue'
 
-const SIDEBAR_STORAGE_KEY = 'uav-usv:sidebar-collapsed'
-
-async function mountLayout(props: Partial<InstanceType<typeof ConsoleLayout>['$props']> = {}) {
+async function mountLayout(props: Partial<InstanceType<typeof ConsoleLayout>['$props']> = {}, pinia = createPinia()) {
   const router = createRouter({
     history: createMemoryHistory(),
     routes: ['/', '/situation', '/vision', '/situational-awareness', '/radar', '/devices', '/ground-station'].map((path) => ({
@@ -20,7 +18,7 @@ async function mountLayout(props: Partial<InstanceType<typeof ConsoleLayout>['$p
   return mount(ConsoleLayout, {
     props: { title: '系统总览', eyebrow: '平台监控', ...props },
     slots: { default: '<section data-test="content">页面内容</section>', actions: '<span>页面操作</span>' },
-    global: { plugins: [createPinia(), router] },
+    global: { plugins: [pinia, router] },
   })
 }
 
@@ -29,12 +27,13 @@ afterEach(() => {
 })
 
 describe('ConsoleLayout sidebar visibility', () => {
-  it('preserves the default sidebar, header, actions and page content on other pages', async () => {
+  it('starts with collapsed navigation and keeps the header, actions and page content', async () => {
     const wrapper = await mountLayout()
     expect(wrapper.find('.console-sidebar').exists()).toBe(true)
     expect(wrapper.findAll('.console-navigation a')).toHaveLength(7)
     expect(wrapper.classes()).not.toContain('sidebar-hidden')
-    expect(wrapper.classes()).not.toContain('sidebar-collapsed')
+    expect(wrapper.classes()).toContain('sidebar-collapsed')
+    expect(wrapper.get('.console-sidebar-toggle').attributes('aria-expanded')).toBe('false')
     expect(wrapper.classes()).not.toContain('workspace-navigation')
     expect(wrapper.get('.console-title h1').text()).toBe('系统总览')
     expect(wrapper.get('.console-topbar-actions').text()).toContain('页面操作')
@@ -53,10 +52,8 @@ describe('ConsoleLayout sidebar visibility', () => {
     expect(wrapper.get('.console-workspace [data-test="content"]').text()).toBe('页面内容')
   })
 
-  it('keeps a stored sidebar preference while hiding and restoring the sidebar', async () => {
-    localStorage.setItem(SIDEBAR_STORAGE_KEY, 'true')
+  it('keeps the chosen state while hiding and restoring the sidebar', async () => {
     const wrapper = await mountLayout({ hideSidebar: true })
-    expect(localStorage.getItem(SIDEBAR_STORAGE_KEY)).toBe('true')
 
     await wrapper.setProps({ hideSidebar: false })
     expect(wrapper.classes()).not.toContain('sidebar-hidden')
@@ -66,22 +63,18 @@ describe('ConsoleLayout sidebar visibility', () => {
     vi.useFakeTimers()
     await wrapper.get('.console-sidebar-toggle').trigger('click')
     expect(wrapper.classes()).not.toContain('sidebar-collapsed')
-    expect(localStorage.getItem(SIDEBAR_STORAGE_KEY)).toBe('false')
     await vi.runAllTimersAsync()
 
     await wrapper.setProps({ hideSidebar: true })
     await wrapper.setProps({ hideSidebar: false })
     expect(wrapper.classes()).not.toContain('sidebar-collapsed')
-    expect(localStorage.getItem(SIDEBAR_STORAGE_KEY)).toBe('false')
   })
 
-  it('retains the existing fixed-sidebar option even when storage contains a collapsed preference', async () => {
-    localStorage.setItem(SIDEBAR_STORAGE_KEY, 'true')
+  it('keeps a fixed sidebar expanded even with the collapsed default', async () => {
     const wrapper = await mountLayout({ collapsibleSidebar: false })
     expect(wrapper.find('.console-sidebar-toggle').exists()).toBe(false)
     expect(wrapper.classes()).not.toContain('sidebar-collapsed')
     expect(wrapper.find('.console-sidebar').exists()).toBe(true)
-    expect(localStorage.getItem(SIDEBAR_STORAGE_KEY)).toBe('true')
   })
 
   it('opts the shared workspaces into expandable navigation without changing their content', async () => {
@@ -111,22 +104,20 @@ describe('ConsoleLayout sidebar visibility', () => {
     expect(wrapper.get('[data-test="content"]').text()).toBe('页面内容')
   })
 
-  it('uses one saved expansion preference across workspace switches and later mounts', async () => {
-    localStorage.setItem(SIDEBAR_STORAGE_KEY, 'false')
-    const wrapper = await mountLayout({ workspaceNavigation: true, defaultSidebarCollapsed: true })
-    expect(wrapper.classes()).not.toContain('sidebar-collapsed')
-
-    await wrapper.setProps({ title: '算法仿真', eyebrow: '独立仿真', immersive: true })
-    expect(wrapper.classes()).not.toContain('sidebar-collapsed')
-    expect(localStorage.getItem(SIDEBAR_STORAGE_KEY)).toBe('false')
-
+  it('shares manual expansion across routes and resets it on a fresh app load', async () => {
+    const pinia = createPinia()
+    const wrapper = await mountLayout({ workspaceNavigation: true }, pinia)
     await wrapper.get('.console-sidebar-toggle').trigger('click')
-    expect(localStorage.getItem(SIDEBAR_STORAGE_KEY)).toBe('true')
+    expect(wrapper.classes()).not.toContain('sidebar-collapsed')
     wrapper.unmount()
 
-    const restored = await mountLayout({ workspaceNavigation: true, defaultSidebarCollapsed: false })
-    expect(restored.classes()).toContain('sidebar-collapsed')
-    expect(restored.get('.console-sidebar-toggle').attributes('aria-expanded')).toBe('false')
+    const nextPage = await mountLayout({}, pinia)
+    expect(nextPage.classes()).not.toContain('sidebar-collapsed')
+    nextPage.unmount()
+
+    const reloaded = await mountLayout()
+    expect(reloaded.classes()).toContain('sidebar-collapsed')
+    expect(reloaded.get('.console-sidebar-toggle').attributes('aria-expanded')).toBe('false')
   })
 
   it('continues to expand navigation when browser storage is unavailable', async () => {
