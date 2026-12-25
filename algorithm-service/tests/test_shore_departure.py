@@ -74,6 +74,20 @@ def run_deployment(adapter: SingleDeviceControlAdapter, max_steps: int = 4000):
     pytest.fail("departure did not reach the assembly formation")
 
 
+def test_berth_preview_faces_first_motion_without_turning():
+    adapter = subject()
+    preview = adapter.step()
+    adapter.set_mission_active(True)
+    first = adapter.step()
+    for boat in preview.agents:
+        if boat.type == "USV":
+            moved = pose(first, boat.code)
+            assert math.dist(xyz(boat), xyz(moved)) > 0
+            bearing = math.degrees(math.atan2(moved.y - boat.y, moved.x - boat.x)) % 360
+            assert boat.heading == pytest.approx(bearing)
+            assert moved.heading == pytest.approx(boat.heading)
+
+
 def test_prestart_stays_on_original_slots_without_planner_or_target_preview_drift():
     adapter = subject()
     initial = adapter.step()

@@ -234,9 +234,9 @@ namespace UavUsv.Editor.Tools
                     headingDeg = 57.971659252187f, approachEastM = east, approachNorthM = north, approachUpM = 39.65f });
             }
             // Final surveyed west-shore anchors are filled from the Editor probe.
-            float[] easts = { -92f, -108f, -108f }, norths = { -180f, -160f, -140f };
+            float[] easts = { -103f, -99.5f, -96f }, norths = { -143f, -127f, -111f };
             for (int i = 0; i < 3; i++) slots.Add(new ReturnParkingSlot { deviceCode = "USV-" + (i + 1).ToString("000"), kind = "BERTH", eastM = easts[i], northM = norths[i],
-                upM = 0f, headingDeg = 90f, approachEastM = -240f, approachNorthM = norths[i] - 30f, approachUpM = 0f });
+                upM = 0f, headingDeg = 90f, approachEastM = -240f, approachNorthM = norths[i] - 10f, approachUpM = 0f });
             return new ReturnInfrastructureDefinition { version = "scene-existing-v1", coordinateFrame = "GLOBAL_ENU", slots = slots.ToArray() };
         }
     }

@@ -21,7 +21,7 @@ describe('demonstration target shore distance', () => {
     }), layout(), defaultOrigin)
     const saved = structuredClone(poses)
     const result = moveTargetsTowardShore(poses, layout(), defaultOrigin)
-    const anchor = { eastM: (-92 - 108 - 108) / 3, northM: -160 }
+    const anchor = { eastM: -99.5, northM: -127 }
     for (const [index, pose] of result.entries()) {
       const original = poses[index]!
       if (pose.deviceType !== 'TARGET') { expect(pose).toEqual(original); continue }
@@ -57,7 +57,10 @@ describe('original scene return anchors', () => {
     for (const slot of slots) {
       expect(parked.find(pose => pose.deviceCode === slot.deviceCode)).toMatchObject({
         eastM: slot.eastM, northM: slot.northM, upM: slot.upM,
-        headingDeg: slot.headingDeg, speedMps: 0, state: 'PARKED', valid: true,
+        headingDeg: slot.kind === 'BERTH'
+          ? expect.closeTo(180 + Math.atan2(slot.northM - slot.approachNorthM, slot.eastM - slot.approachEastM) * 180 / Math.PI, 6)
+          : slot.headingDeg,
+        speedMps: 0, state: 'PARKED', valid: true,
       })
     }
     expect(parked.filter(pose => pose.deviceType === 'TARGET')).toEqual(original.filter(pose => pose.deviceType === 'TARGET'))
@@ -151,8 +154,8 @@ describe('original scene return anchors', () => {
       expect(pads[index]!.approachUpM).toBeCloseTo(39.65, 8)
     }
     const berths = global.slots.filter(slot => slot.kind === 'BERTH')
-    expect(berths.map(slot => [slot.eastM, slot.northM, slot.upM])).toEqual([[-92, -180, 0], [-108, -160, 0], [-108, -140, 0]])
-    expect(berths.map(slot => [slot.approachEastM, slot.approachNorthM, slot.approachUpM])).toEqual([[-240, -210, 0], [-240, -190, 0], [-240, -170, 0]])
+    expect(berths.map(slot => [slot.eastM, slot.northM, slot.upM])).toEqual([[-103, -143, 0], [-99.5, -127, 0], [-96, -111, 0]])
+    expect(berths.map(slot => [slot.approachEastM, slot.approachNorthM, slot.approachUpM])).toEqual([[-240, -153, 0], [-240, -137, 0], [-240, -121, 0]])
     expect(global.shore).toEqual({ eastMinM: -110, eastMaxM: -35, northMinM: -245, northMaxM: -185, surfaceUpM: 19.65 })
   })
 })

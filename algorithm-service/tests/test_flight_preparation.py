@@ -1,9 +1,48 @@
 import math
 import pytest
 from app.adapters.command_escort import CommandEscortAdapter
+from app.navigation.usv_return import NativeReturnPlanner
 from runner import build_adapter
 
 PROFILE = "escort-20261027"
+
+
+def test_nearshore_berths_have_clear_approaches_and_outbound_tracks():
+    from test_shore_departure import shore_config
+    config = shore_config(algorithmCommandProfile=PROFILE, escortStartAtBerth=True,
+                          threatCount=2, previewEnabled=True)
+    water = NativeReturnPlanner(config)
+    # Keep the older saved-scene fixture for compatibility tests.
+    berths = {"USV-001": (-103, -143), "USV-002": (-99.5, -127), "USV-003": (-96, -111)}
+    for slot in config["returnInfrastructure"]["slots"]:
+        if slot["kind"] == "BERTH":
+            east, north = berths[slot["deviceCode"]]
+            slot["eastM"] = east - config["fleetOrigin"]["eastM"]
+            slot["northM"] = north - config["fleetOrigin"]["northM"]
+            slot["approachNorthM"] = slot["northM"] - 10
+            berth = slot["eastM"], slot["northM"]
+            assert water.hull_clear(berth, 6)
+            assert water.route_clear((slot["approachEastM"], slot["approachNorthM"]), berth)
+
+    adapter = build_adapter("ESCORT_GUARD", 1, config)
+    adapter.set_mission_active(False)
+    previous = adapter.step()
+    boats = {a.code: (a.x, a.y) for a in previous.agents if a.type == "USV"}
+    assert boats.keys() == berths.keys()
+    for code, (x, y) in boats.items():
+        assert (x + water.origin[0], y + water.origin[1]) == pytest.approx(berths[code])
+    adapter.base.start_escort()
+    adapter.set_mission_active(True)
+    for tick in range(100):
+        current = adapter.step()
+        for before, after in zip(previous.agents, current.agents):
+            if before.type == "USV":
+                assert water.route_clear((before.x, before.y), (after.x, after.y))
+                if tick == 0:
+                    bearing = math.degrees(math.atan2(after.y - before.y, after.x - before.x)) % 360
+                    assert before.heading == pytest.approx(bearing)
+        previous = current
+
 
 @pytest.mark.parametrize("seed", [1, 42, 99])
 def test_native_escort_departure_and_contact_reveal(seed):
@@ -34,6 +73,12 @@ def test_native_escort_departure_and_contact_reveal(seed):
         prev, frame = frame, a.step()
         own = frame.targets[0]
         if ticks == 0:
+            for parked, moving in zip(prev.agents, frame.agents):
+                if parked.type == "USV":
+                    dx, dy = moving.x - parked.x, moving.y - parked.y
+                    assert math.hypot(dx, dy) > 0
+                    assert parked.heading == pytest.approx(math.degrees(math.atan2(dy, dx)) % 360)
+                    assert moving.heading == pytest.approx(parked.heading)
             assert frame.metrics["startupState"] == "forming"
             assert math.hypot(own.x-prev.targets[0].x, own.y-prev.targets[0].y) > 1e-5
         if math.hypot(own.x-prev.targets[0].x, own.y-prev.targets[0].y) > 1e-5:

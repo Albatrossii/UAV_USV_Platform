@@ -81,21 +81,15 @@ export function buildReturnInfrastructure(options: {
       approachEastM: eastM, approachNorthM: northM, approachUpM: shore.surfaceUpM + 20,
     })
   }
-  // Original Catalina southwest shoreline. Each center remains in water;
-  // Editor mesh validation samples the 12m-wide approach corridor every 1m.
-  // These are invisible station-keeping anchors, not newly built piers.
-  const berths = [
-    { east: -92, north: -180, approachNorth: -210 },
-    { east: -108, north: -160, approachNorth: -190 },
-    { east: -108, north: -140, approachNorth: -170 },
-  ]
+  // Follow the straight stretch of visible Catalina shoreline north of
+  // the inlet. Equal ENU offsets keep USV-002 midway between its neighbors.
   for (let index = 0; index < usvs; index++) {
-    const berth = berths[index]!
+    const eastM = -103 + 3.5 * index - origin.eastM
+    const northM = -143 + 16 * index - origin.northM
     slots.push({
       deviceCode: `USV-${String(index + 1).padStart(3, '0')}`, kind: 'BERTH',
-      eastM: berth.east - origin.eastM, northM: berth.north - origin.northM,
-      upM: -origin.upM, headingDeg: 90,
-      approachEastM: -240 - origin.eastM, approachNorthM: berth.approachNorth - origin.northM,
+      eastM, northM, upM: -origin.upM, headingDeg: 90,
+      approachEastM: -240 - origin.eastM, approachNorthM: northM - 10,
       approachUpM: -origin.upM,
     })
   }
@@ -167,7 +161,10 @@ export function placeFleetAtShore(
     }
     return {
       ...pose, eastM: slot.eastM, northM: slot.northM, upM: slot.upM,
-      headingDeg: slot.headingDeg, speedMps: 0, state: 'PARKED', valid: true,
+      headingDeg: slot.kind === 'BERTH' && infrastructure.version === 'scene-existing-v1'
+        ? (Math.atan2(slot.approachNorthM - slot.northM, slot.approachEastM - slot.eastM) * 180 / Math.PI + 360) % 360
+        : slot.headingDeg,
+      speedMps: 0, state: 'PARKED', valid: true,
     }
   })
 }

@@ -391,9 +391,14 @@ class SingleDeviceControlAdapter(AlgorithmAdapter):
                 if self._deployment_pending != set(self._parking_slots):
                     raise ValueError("岸边出发泊位必须覆盖全部实际设备")
                 for code, slot in self._parking_slots.items():
+                    heading = slot.headingDeg
+                    if slot.kind == "BERTH" and self._uses_existing_scene:
+                        heading = math.degrees(math.atan2(
+                            slot.approachNorthM - slot.northM, slot.approachEastM - slot.eastM,
+                        )) % 360.0
                     self._overrides[code] = _DeviceOverride(
                         mode="PARKED", x=slot.eastM, y=slot.northM, z=slot.upM,
-                        heading=slot.headingDeg, parking_slot=slot, return_stage="PARKED",
+                        heading=heading, parking_slot=slot, return_stage="PARKED",
                         automatic_departure=True,
                     )
             frame = deepcopy(self._deployment_frame)

@@ -182,7 +182,10 @@ describe('VirtualFleetConfigView return infrastructure payloads', () => {
     for (const slot of expectedGlobal.slots) {
       expect(initialPoses.find(pose => pose.deviceCode === slot.deviceCode)).toMatchObject({
         eastM: slot.eastM, northM: slot.northM, upM: slot.upM,
-        headingDeg: slot.headingDeg, state: 'PARKED', speedMps: 0,
+        headingDeg: slot.kind === 'BERTH'
+          ? expect.closeTo(180 + Math.atan2(slot.northM - slot.approachNorthM, slot.eastM - slot.approachEastM) * 180 / Math.PI, 6)
+          : slot.headingDeg,
+        state: 'PARKED', speedMps: 0,
       })
     }
     expect(await setup.prepareExternalAlgorithm(true)).toBe(true)

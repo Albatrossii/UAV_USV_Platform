@@ -129,6 +129,19 @@ class CommandEscortAdapter(AlgorithmAdapter):
         self._safety_applied = False
         self._safety_adjusted = 0
         self._clearance_satisfied = self._has_clearance(self._scene_bodies())
+        if self._shore_slots:
+            # H builds these routes before the convoy moves. Face the first
+            # waypoint, including any detour around the protected vessel.
+            for index, goal in self.sim._startup_formation_goals().items():
+                platform = self.sim.platforms[index]
+                if platform.kind != "USV":
+                    continue
+                start = platform.position
+                for waypoint in self.sim._plan_startup_route(start, goal):
+                    dx, dy = waypoint - start[:2]
+                    if math.hypot(dx, dy) > 0.04:
+                        self._stable_headings[self.code_for(platform.identifier)] = math.degrees(math.atan2(dy, dx)) % 360
+                        break
 
     def create_simulator(self, count):
         simulator = _FlightSceneEscortSimulator if self.flight_preparation else _SceneEscortSimulator
